@@ -1,6 +1,6 @@
 {
-  "last_date": "2026-10-18",
-  "last_post_id": "c4b499bb-2cb5-40fb-86c0-1774c7676b22",
+  "last_date": "2026-10-20",
+  "last_post_id": "554ad8e1-8501-4d27-9876-77960651b120",
   "posted_verse_ids": [
     "Patanjali Yoga Sutras_3_22",
     "Valmiki Ramayana_78_25",
@@ -72,7 +72,8 @@
     "SrimadBhagavatam_RamakrishnaMath_307_8",
     "Rigveda_8_170",
     "Rigveda_8_266",
-    "Samaveda_6_97"
+    "Samaveda_6_97",
+    "Mundaka Upanishad_4_2"
   ],
-  "next_image_language": "hindi"
+  "next_image_language": "english"
 }
