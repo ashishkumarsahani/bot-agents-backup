@@ -630,6 +630,21 @@ Requirements:
 
 IMPORTANT: Render the quote text EXACTLY as written — do NOT change, shorten, or paraphrase it."""
 
+        # Non-OpenAI image models garble on-image text, so /image_1 gives them a
+        # picture-only prompt and sets the quote in real fonts; gpt-image-2
+        # still gets the prompt above and renders the quote itself.
+        art_prompt = f"""A beautiful, serene spiritual painting that captures the meaning of a quote on: {quote_topic}.
+
+ART STYLE: {selected_style['name']}
+Style Description: {selected_style['description']}
+Color Palette: {selected_style['colors']}
+
+- If the source ({attribution}) is a known saint, guru, or spiritual teacher, depict them with their recognizable appearance, attire, and setting; otherwise depict a scene that embodies the theme
+- Keep the center of the frame calm and uncluttered
+- Professional quality suitable for a meditation app
+Pure artwork only."""
+        overlay = {"layout": "quote", "language": language, "quote": quote_text, "attribution": attribution}
+
         try:
             response = requests.post(
                 f"{DHYANAPP_SERVICES_URL}/image_1/generate",
@@ -638,7 +653,9 @@ IMPORTANT: Render the quote text EXACTLY as written — do NOT change, shorten, 
                     "password": self.services_password,
                     "user_id": "quote_bot",
                     "size": "square",
-                    "quality": "medium"
+                    "quality": "medium",
+                    "art_prompt": art_prompt,
+                    "overlay": overlay,
                 },
                 timeout=120
             )
@@ -672,7 +689,9 @@ Requirements:
                     "password": self.services_password,
                     "user_id": "quote_bot",
                     "size": "square",
-                    "quality": "medium"
+                    "quality": "medium",
+                    "art_prompt": simplified_prompt,
+                    "overlay": overlay,
                 },
                 timeout=120
             )

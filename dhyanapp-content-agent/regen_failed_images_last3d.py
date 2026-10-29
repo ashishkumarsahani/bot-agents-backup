@@ -143,16 +143,11 @@ def regen_magazine(gen, article_id, slug, headline, style_name, image_language, 
     if doc.get("teaserImageURL"):
         logger.info(f"[{article_id}] already has image; skipping."); return
 
-    mag_config = MAGAZINES[slug]
-    mag_name = mag_config["name_hindi"] if image_language == "hindi" else mag_config["name"]
-    label = f"{mag_name} · {month}" if month else mag_name
-    style = _pick_style(COVER_IMAGE_STYLES, style_name)
-    assets = {"label": label, "headline": headline}
-    article = {"category": category}
-
-    prompt = gen.generate_cover_prompt(article, assets, style, image_language, mag_config)
-    logger.info(f"[{article_id}] MAGAZINE {slug} lang={image_language} style={style['name']} ({len(prompt)} chars)")
-    url = gen.generate_image(prompt, article_id)
+    # Same text-free painting cover the generator uses (no title baked into
+    # the art — the app overlays it).
+    title = doc.get("primaryTitle") or headline
+    logger.info(f"[{article_id}] MAGAZINE {slug} painting cover, category={category}")
+    url = gen.generate_painting_cover(title, (category or "article").lower())
     if not url:
         logger.error(f"[{article_id}] image gen failed again; DB unchanged."); return
     r = gen.db["article_files_v1"].update_one(

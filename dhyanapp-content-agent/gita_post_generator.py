@@ -16,6 +16,7 @@ import os
 import json
 import logging
 import random
+import re
 import uuid
 import sys
 import requests
@@ -727,9 +728,37 @@ Keep text short enough to render cleanly on a poster. No quotation marks inside 
             f"Sharp readable lettering, balanced editorial poster quality, no clutter, no extra words."
         )
 
+    # Non-OpenAI image models garble on-image text, so /image_1 gives them this
+    # picture-only prompt and sets the poster text (overlay) in real fonts;
+    # gpt-image-2 still gets the full infographic prompt.
+    def generate_art_prompt(self, verse: dict, style: dict) -> str:
+        chapter = verse["_chapter_int"]
+        verse_num = verse["_verse_int"]
+        # English translation only: any Hindi/Sanskrit words in the prompt get drawn as text
+        meaning = (verse.get("translationText") or "").strip()[:300].rstrip()
+        return (
+            f"A classical Indian devotional painting illustrating Bhagavad Gita Chapter {chapter}, "
+            f"Verse {verse_num}, whose meaning is: {meaning}. "
+            f"Show one clear scene whose characters and symbols are uniquely meaningful for this verse's teaching; "
+            f"avoid generic lotus, Om or mandala imagery unless they directly relate to it. "
+            f"Color palette: {style['colors']}. Rich, warm, painterly detail. "
+            f"Composition: the top 40% of the frame is a soft, plain, light sky or wall with no detail; "
+            f"the scene fills the lower 60%. Pure artwork only."
+        )
+
+    def build_overlay(self, verse: dict, assets: dict, image_language: str) -> dict:
+        shloka = re.sub(r"[।|]{1,2}\s*[\d.]+\s*[।|]{1,2}", "॥", (verse.get("verseText") or "").strip())
+        shloka = "\n".join(l.strip() for l in shloka.splitlines() if l.strip())
+        return {
+            "layout": "poster", "language": image_language,
+            "label": assets["label"], "headline": assets["headline"],
+            "verse": shloka, "body": assets["takeaway"],
+        }
+
     # ----- image -----
 
-    def generate_image(self, prompt: str, post_id: str) -> Optional[str]:
+    def generate_image(self, prompt: str, post_id: str, art_prompt: Optional[str] = None,
+                       overlay: Optional[dict] = None) -> Optional[str]:
         if not self.s3_client:
             logger.error("[ERROR] MinIO not initialized")
             return None
@@ -739,7 +768,8 @@ Keep text short enough to render cleanly on a poster. No quotation marks inside 
         try:
             response = requests.post(
                 f"{DHYANAPP_SERVICES_URL}/image_1/generate",
-                json={"prompt": prompt, "password": self.services_password, "size": "square", "quality": "medium"},
+                json={"prompt": prompt, "password": self.services_password, "size": "square", "quality": "medium",
+                      **({"art_prompt": art_prompt, "overlay": overlay} if art_prompt and overlay else {})},
                 timeout=120,
             )
             if response.status_code != 200:
@@ -871,7 +901,9 @@ Keep text short enough to render cleanly on a poster. No quotation marks inside 
 
         image_prompt = self.generate_infographic_prompt(verse, assets, image_language, selected_style)
         logger.info("Generating infographic image...")
-        image_url = self.generate_image(image_prompt, post_id)
+        image_url = self.generate_image(image_prompt, post_id,
+                                        art_prompt=self.generate_art_prompt(verse, selected_style),
+                                        overlay=self.build_overlay(verse, assets, image_language))
         if image_url:
             logger.info(f"Image URL: {image_url[:80]}...")
         else:

@@ -2093,16 +2093,21 @@ Return ONLY valid JSON:
             if image_url:
                 selected_style = {"name": "Zen Editorial Cover"}
                 logger.info(f"Cover teaser: {image_url[:70]}... ({len(localized_teaser)} localized languages)")
-        if not image_url:
-            # Last resort: legacy single-cover path so the article still ships.
-            logger.warning("Painting cover failed — falling back to legacy cover")
-            assets = self.generate_cover_assets(source_article, article_data, image_language, magazine_config)
-            selected_style = random.choice(COVER_IMAGE_STYLES)
-            image_prompt = self.generate_cover_prompt(source_article, assets, selected_style, image_language, magazine_config)
-            image_url = self.generate_image(image_prompt, article_id)
+        # No text in article images (user directive 2026-10-28): the old
+        # last-resort cover baked the title into the art, and FLUX garbles it.
+        # Retry the text-free painting cover instead; if it still fails the
+        # article ships image-less and heal_failed_images.py fills it later.
+        for _ in range(2):
+            if image_url:
+                break
+            logger.warning("Painting cover failed — retrying")
+            image_url = self.generate_painting_cover(article_data.get("title", ""), category)
             localized_teaser = {}
-            if not image_url:
-                logger.warning("Publishing article without image")
+            if image_url:
+                selected_style = {"name": getattr(self, "_last_cover_style_name", "Classical Devotional Painting")}
+        if not image_url:
+            selected_style = {"name": ""}
+            logger.warning("Publishing article without image")
 
         # ----- Hindi translation -----
         logger.info("Generating Hindi translation...")

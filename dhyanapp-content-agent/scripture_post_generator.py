@@ -19,6 +19,7 @@ import os
 import json
 import logging
 import random
+import re
 import uuid
 import sys
 import urllib.parse
@@ -186,6 +187,45 @@ MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY", "minioadmin")
 MINIO_BUCKET = os.getenv("MINIO_BUCKET", "dhyanapp-recordings")
 MINIO_SECURE = os.getenv("MINIO_SECURE", "false").lower() == "true"
 MINIO_PUBLIC_URL = os.getenv("MINIO_PUBLIC_URL", "https://storage.dhyanapp.org")
+
+
+
+# Scene hint per scripture type, shared by the infographic and picture-only prompts.
+_VISUAL_HINTS = {
+    "narrative": (
+        "The background scene should depict the key moment in the story — characters, setting, action. "
+        "Make it vivid and narrative, like a frame from an epic tale being told."
+    ),
+    "philosophical": (
+        "The background should evoke the concept — vast open sky, deep stillness, "
+        "light emerging from darkness, or sacred geometry. Contemplative and spacious."
+    ),
+    "devotional": (
+        "The background should feel like an offering — soft light, a divine presence, lotus, flame, "
+        "or a deity motif appropriate to this scripture. Warm and surrendered in mood."
+    ),
+    "mantra": (
+        "The background should evoke sound, vibration, and cosmic resonance — "
+        "sacred syllables dissolving into light, ripples of energy, or a deep meditative space."
+    ),
+    "wisdom": (
+        "The background should feel practical and grounded — nature, a calm everyday scene, "
+        "a sage in quiet dialogue, or a simple image that holds the wisdom naturally."
+    ),
+}
+
+
+def _devanagari_verse(verse: dict) -> str:
+    """The verse's Devanagari lines, without transliteration or citation numbers."""
+    raw_verse = (verse.get("verseText") or "").strip()
+    # Strip IAST/Latin transliteration lines — keep only Devanagari lines
+    devanagari_lines = [
+        l for l in raw_verse.splitlines()
+        if l.strip() and sum(1 for c in l if 'ऀ' <= c <= 'ॿ') > len(l.strip()) * 0.2
+    ]
+    cleaned = "\n".join(devanagari_lines) if devanagari_lines else raw_verse
+    # Strip embedded verse citation numbers like ।।1.2.17।। or || 28 ||
+    return re.sub(r'(\|\|[^|]+\|\||।।[^।]+।।)', '', cleaned).strip()
 
 
 class ScripturePostGenerator:
@@ -663,17 +703,7 @@ Keep text short enough to render cleanly on a poster. No quotation marks inside 
         label = assets["label"].replace('"', "'")
         headline = assets["headline"].replace('"', "'")
         takeaway = assets["takeaway"].replace('"', "'")
-        import re as _re
-        raw_verse = (verse.get("verseText") or "").strip()
-        # Strip IAST/Latin transliteration lines — keep only Devanagari lines
-        devanagari_lines = [
-            l for l in raw_verse.splitlines()
-            if l.strip() and sum(1 for c in l if 'ऀ' <= c <= 'ॿ') > len(l.strip()) * 0.2
-        ]
-        cleaned = "\n".join(devanagari_lines) if devanagari_lines else raw_verse
-        # Strip embedded verse citation numbers like ।।1.2.17।। or || 28 ||
-        cleaned = _re.sub(r'(\|\|[^|]+\|\||।।[^।]+।।)', '', cleaned).strip()
-        verse_text = cleaned.replace('"', "'")
+        verse_text = _devanagari_verse(verse).replace('"', "'")
         translation = (verse.get("translationText") or "").strip().replace('"', "'")
 
         verse_theme = headline
@@ -682,29 +712,7 @@ Keep text short enough to render cleanly on a poster. No quotation marks inside 
         if translation:
             verse_theme += f" ({translation[:160].rstrip()})"
 
-        visual_hints = {
-            "narrative": (
-                "The background scene should depict the key moment in the story — characters, setting, action. "
-                "Make it vivid and narrative, like a frame from an epic tale being told."
-            ),
-            "philosophical": (
-                "The background should evoke the concept — vast open sky, deep stillness, "
-                "light emerging from darkness, or sacred geometry. Contemplative and spacious."
-            ),
-            "devotional": (
-                "The background should feel like an offering — soft light, a divine presence, lotus, flame, "
-                "or a deity motif appropriate to this scripture. Warm and surrendered in mood."
-            ),
-            "mantra": (
-                "The background should evoke sound, vibration, and cosmic resonance — "
-                "sacred syllables dissolving into light, ripples of energy, or a deep meditative space."
-            ),
-            "wisdom": (
-                "The background should feel practical and grounded — nature, a calm everyday scene, "
-                "a sage in quiet dialogue, or a simple image that holds the wisdom naturally."
-            ),
-        }
-        visual_hint = visual_hints.get(scripture_type, visual_hints["philosophical"])
+        visual_hint = _VISUAL_HINTS.get(scripture_type, _VISUAL_HINTS["philosophical"])
 
         return (
             f"A premium square scripture infographic poster rendered in the "
@@ -743,9 +751,32 @@ Keep text short enough to render cleanly on a poster. No quotation marks inside 
             f"Do NOT include any transliteration or Latin-script romanization of the verse."
         )
 
+    # Non-OpenAI image models garble on-image text, so /image_1 gives them this
+    # picture-only prompt and sets the poster text (overlay) in real fonts;
+    # gpt-image-2 still gets the full infographic prompt.
+    def generate_art_prompt(self, verse: dict, scripture_type: str, style: dict) -> str:
+        # English translation only: any Hindi/Sanskrit words in the prompt get drawn as text
+        meaning = (verse.get("translationText") or "").strip()[:300].rstrip()
+        hint = _VISUAL_HINTS.get(scripture_type, _VISUAL_HINTS["philosophical"])
+        return (
+            f"A classical Indian devotional painting illustrating a scripture passage whose meaning is: {meaning}. "
+            f"{hint} "
+            f"Color palette: {style['colors']}. Rich, warm, painterly detail. "
+            f"Composition: the top 40% of the frame is a soft, plain, light sky or wall with no detail; "
+            f"the scene fills the lower 60%. Pure artwork only."
+        )
+
+    def build_overlay(self, verse: dict, assets: dict, image_language: str) -> dict:
+        return {
+            "layout": "poster", "language": image_language,
+            "label": assets["label"], "headline": assets["headline"],
+            "verse": _devanagari_verse(verse), "body": assets["takeaway"],
+        }
+
     # ----- image -----
 
-    def generate_image(self, prompt: str, post_id: str) -> Optional[str]:
+    def generate_image(self, prompt: str, post_id: str, art_prompt: Optional[str] = None,
+                       overlay: Optional[dict] = None) -> Optional[str]:
         if not self.s3_client:
             logger.error("[ERROR] MinIO not initialized")
             return None
@@ -761,7 +792,8 @@ Keep text short enough to render cleanly on a poster. No quotation marks inside 
             try:
                 response = requests.post(
                     f"{DHYANAPP_SERVICES_URL}/image_1/generate",
-                    json={"prompt": prompt, "password": self.services_password, "size": "square", "quality": "medium"},
+                    json={"prompt": prompt, "password": self.services_password, "size": "square", "quality": "medium",
+                          **({"art_prompt": art_prompt, "overlay": overlay} if art_prompt and overlay else {})},
                     timeout=180,
                 )
                 break
@@ -908,7 +940,9 @@ Keep text short enough to render cleanly on a poster. No quotation marks inside 
 
         image_prompt = self.generate_infographic_prompt(verse, assets, scripture_type, selected_style, image_language)
         logger.info("Generating infographic image...")
-        image_url = self.generate_image(image_prompt, post_id)
+        image_url = self.generate_image(image_prompt, post_id,
+                                        art_prompt=self.generate_art_prompt(verse, scripture_type, selected_style),
+                                        overlay=self.build_overlay(verse, assets, image_language))
         if image_url:
             logger.info(f"Image URL: {image_url[:80]}...")
         else:
