@@ -20,7 +20,7 @@ from typing import Optional
 
 from dotenv import load_dotenv
 
-from llm_usage_tracker import record_openai_response, record_openai_image
+from llm_usage_tracker import record_openai_response
 import claude_mini
 from calendarific_service import get_calendarific_service
 from festival_history_manager import get_festival_history_manager
@@ -246,10 +246,7 @@ Return ONLY JSON."""
 
     def _generate_topic_image(self, topic_name: str, saying: str, post_id: str, is_festival: bool = True) -> Optional[str]:
         """Generate image for a topic."""
-        from openai import OpenAI
-        import requests
-
-        client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+        from image_generator_service import generate_gpt_image
 
         if is_festival:
             prompt = f"""Create a beautiful, festive square image for "{topic_name}".
@@ -282,20 +279,9 @@ Theme: {saying}
 IMPORTANT: Do NOT include any text in the image."""
 
         try:
-            response = client.images.generate(
-                model="dall-e-3",
-                prompt=prompt,
-                size="1024x1024",
-                quality="standard",
-                n=1,
-            )
-            record_openai_image(model="dall-e-3", service="festival_post.image", n=1)
-
-            image_url = response.data[0].url
-
-            # Download image
-            img_response = requests.get(image_url, timeout=30)
-            img_response.raise_for_status()
+            image_bytes = generate_gpt_image(prompt)
+            if not image_bytes:
+                return None
 
             # Add text overlay
             if is_festival:
@@ -304,7 +290,7 @@ IMPORTANT: Do NOT include any text in the image."""
                 display_text = topic_name
 
             final_image = self.image_service.add_text_to_image(
-                img_response.content,
+                image_bytes,
                 display_text,
                 saying
             )

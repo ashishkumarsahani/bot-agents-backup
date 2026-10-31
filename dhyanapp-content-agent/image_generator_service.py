@@ -2,7 +2,7 @@
 Image Generator Service for Auto Quote Poster.
 
 This service handles:
-- Generating beautiful background images using DALL-E 3
+- Generating beautiful background images with gpt-image-2 (dhyanapp-services)
 - Overlaying quote text on the image using Pillow
 - Uploading images to Firebase Storage
 - Returning public URLs for the images
@@ -16,13 +16,11 @@ import requests
 from datetime import datetime
 from typing import Optional
 
-from openai import OpenAI
 from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageEnhance
 import firebase_admin
 from firebase_admin import credentials, storage
 from dotenv import load_dotenv
 
-from llm_usage_tracker import record_openai_image
 
 load_dotenv()
 
@@ -33,6 +31,38 @@ FIREBASE_CREDENTIALS_PATH = os.getenv(
 )
 FIREBASE_STORAGE_BUCKET = "dhyanapp-90de4.appspot.com"
 DHYANI_USER_ID = "7es9AYnaW7afNtMeOBtXl8Z2ILF3"
+# gpt-image-2 via dhyanapp-services (moderation + usage tracking happen there).
+SERVICES_IMAGE_URL = "https://services.dhyanapp.org/image_1/generate"
+
+
+def _services_password() -> str:
+    """SERVICES_PASSWORD from the env, else from Mongo config/secrets."""
+    pw = os.getenv("SERVICES_PASSWORD", "")
+    if pw:
+        return pw
+    try:
+        from pymongo import MongoClient
+        from llm_usage_tracker import MONGODB_URI
+        doc = MongoClient(MONGODB_URI, serverSelectionTimeoutMS=3000)["dhyanapp"]["config"].find_one(
+            {"_id": "secrets"}, {"SERVICES_PASSWORD": 1})
+        return (doc or {}).get("SERVICES_PASSWORD", "")
+    except Exception as e:
+        print(f"[ERROR] SERVICES_PASSWORD lookup failed: {e}")
+        return ""
+
+
+def generate_gpt_image(prompt: str, size: str = "square", quality: str = "medium") -> Optional[bytes]:
+    """One gpt-image-2 image (webp bytes) from the dhyanapp-services endpoint, or None."""
+    pw = _services_password()
+    if not pw:
+        print("[ERROR] SERVICES_PASSWORD not available")
+        return None
+    r = requests.post(SERVICES_IMAGE_URL, json={"prompt": prompt, "password": pw,
+                                                "size": size, "quality": quality}, timeout=180)
+    if r.status_code != 200:
+        print(f"[ERROR] Image generation failed: {r.status_code} - {r.text[:300]}")
+        return None
+    return r.content
 
 # Font paths - try multiple common locations
 FONT_PATHS = [
@@ -74,7 +104,6 @@ class ImageGeneratorService:
 
     def __init__(self):
         """Initialize the image generator service."""
-        self.client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
         self._initialize_firebase_storage()
 
     def _initialize_firebase_storage(self):
@@ -100,7 +129,7 @@ class ImageGeneratorService:
 
     def generate_background_image(self, theme: str) -> Optional[bytes]:
         """
-        Generate a beautiful background image using DALL-E 3.
+        Generate a beautiful background image with gpt-image-2.
 
         Args:
             theme: The theme/saying for context
@@ -108,7 +137,7 @@ class ImageGeneratorService:
         Returns:
             Image bytes or None if failed
         """
-        # Create a prompt for DALL-E that generates a beautiful background WITHOUT text
+        # Create a prompt that generates a beautiful background WITHOUT text
         prompt = f"""Create a beautiful, serene square meditation/spiritual background image.
 
 Style requirements:
@@ -126,25 +155,11 @@ Theme inspiration: {theme}
 IMPORTANT: Do NOT include any text, letters, words, or typography in the image. This is purely a background image."""
 
         try:
-            print(f"[INFO] Generating background image with DALL-E 3...")
-
-            response = self.client.images.generate(
-                model="dall-e-3",
-                prompt=prompt,
-                size="1024x1024",  # Square format
-                quality="standard",
-                n=1,
-            )
-            record_openai_image(model="dall-e-3", service="image_generator.background", n=1)
-
-            image_url = response.data[0].url
-            print(f"[SUCCESS] Background image generated")
-
-            # Download the image
-            img_response = requests.get(image_url, timeout=30)
-            img_response.raise_for_status()
-
-            return img_response.content
+            print(f"[INFO] Generating background image with gpt-image-2...")
+            image_bytes = generate_gpt_image(prompt)
+            if image_bytes:
+                print(f"[SUCCESS] Background image generated")
+            return image_bytes
 
         except Exception as e:
             print(f"[ERROR] Failed to generate background image: {e}")
@@ -308,7 +323,7 @@ IMPORTANT: Do NOT include any text, letters, words, or typography in the image. 
         Returns:
             Firebase Storage URL or None if failed
         """
-        # Step 1: Generate background image with DALL-E
+        # Step 1: Generate background image with gpt-image-2
         background_bytes = self.generate_background_image(saying)
 
         if not background_bytes:
