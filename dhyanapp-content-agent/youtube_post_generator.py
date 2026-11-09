@@ -408,20 +408,22 @@ class YouTubePostGenerator:
         system = (
             "You craft short social posts for a spiritual app. "
             "Each post reacts to a YouTube video the bot persona just watched. "
-            "Write in the SAME language as the transcript — do not translate. "
-            "Imitate the speaker's tone, vocabulary, rhythm, and honorifics. "
+            "Write in the SAME language as the transcript (or as the video title when no transcript is given) — do not translate. "
+            "Imitate the speaker's tone, vocabulary, rhythm, and honorifics when a transcript exists. "
+            "If no transcript is given, write from the video title and the channel's theme — stay truthful, do NOT invent spoken words or quotes. "
             "Do NOT summarize the video; respond TO it in first person as the persona. "
             "Length: 80–140 words. No hashtags, no emojis, no markdown headings. "
             "Return strict JSON: "
             '{"content": "<post body>", "language": "<detected language>", "title": "<3-6 word hook>"}'
         )
         transcript_clip = transcript_text[:6000]
+        transcript_block = transcript_clip if transcript_clip.strip() else "(no transcript available — write from the title and the channel's theme)"
         user = (
             f"{persona_block}\n\n"
             f"Video title: {video.get('title', '')}\n"
             f"Channel: {video.get('channel', '')}\n"
             f"Video URL: https://youtu.be/{video['id']}\n\n"
-            f"Transcript:\n{transcript_clip}"
+            f"Transcript:\n{transcript_block}"
         )
         try:
             resp = self.openai.chat.completions.create(
@@ -540,12 +542,15 @@ class YouTubePostGenerator:
                 f"trying {video['id']} from {video['channel']}: {video['title'][:60]}"
             )
             payload = _fetch_transcript(video["id"])
-            if not payload:
-                continue
-            text = _transcript_text(payload)
-            if len(text) < 120:
-                logger.info(f"  transcript too short ({len(text)} chars), skipping")
-                continue
+            text = ""
+            if payload:
+                cand = _transcript_text(payload)
+                if len(cand) >= 120:
+                    text = cand
+                else:
+                    logger.info(f"  transcript too short ({len(cand)} chars) — generating from the title instead")
+            else:
+                logger.info("  no transcript — generating from the title instead")
 
             post = self._generate_post_content(account, video, text)
             if not post:
