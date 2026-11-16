@@ -1,6 +1,6 @@
 {
-  "last_date": "2026-11-13",
-  "last_post_id": "bb098030-22c0-4abe-a663-2d2b0844ea36",
+  "last_date": "2026-11-15",
+  "last_post_id": "ed377aea-681f-4b39-b684-f8b2fa0f77aa",
   "posted_verse_ids": [
     "Patanjali Yoga Sutras_3_22",
     "Valmiki Ramayana_78_25",
@@ -84,7 +84,8 @@
     "Atharvaveda_7_215",
     "Atharvaveda_11_31",
     "Valmiki Ramayana_198_21",
-    "SrimadBhagavatam_RamakrishnaMath_241_25"
+    "SrimadBhagavatam_RamakrishnaMath_241_25",
+    "Rigveda_10_759"
   ],
-  "next_image_language": "hindi"
+  "next_image_language": "english"
 }
