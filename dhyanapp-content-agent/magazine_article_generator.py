@@ -1787,23 +1787,26 @@ Return ONLY valid JSON:
         "qna":        "a serene seeker-and-sage scene in a sacred natural setting with soft light",
     }
 
-    # Classical Indian devotional painting style (user directive 2026-09-13):
-    # rich jewel tones, gold accents, scene occupies the right two-thirds, and the
-    # LEFT third is a smooth soft-white gradient (the app overlays localized titles
-    # there) — no text, no borders, no baked-in titles.
+    # Classical Indian devotional painting style (user directive 2026-11-24):
+    # rich jewel tones, gold accents, FULL-BLEED — the scene fills the whole
+    # 1536x1024 frame (the reserved LEFT ivory column was dropped; the app
+    # renders titles over its own scrim, nothing consumes the column) —
+    # no text, no borders, no baked-in titles.
     _PAINTING_STYLE_SUFFIX = (
         "Classical Indian devotional painting style with rich jewel tones and gold accents. "
-        "The scene occupies the right two-thirds of the frame. The LEFT third must be a smooth, "
-        "soft plain white/ivory gradient (empty negative space — the app overlays the title there). "
+        "The scene FILLS THE ENTIRE FRAME edge to edge — a full-bleed composition with the "
+        "subject well distributed across the whole 1536x1024 canvas, no empty or washed-out "
+        "zones, no negative space column on any side. "
         "Absolutely NO text, no letters, no words, no logos, no watermarks, no borders, no frames."
     )
 
     @staticmethod
     def _postprocess_cover_bytes(img_bytes: bytes) -> Optional[bytes]:
-        """Bottom ~10% crop (removes the gpt-image watermark) + left-third light fade.
+        """Bottom ~15% crop (removes the gpt-image watermark).
 
-        Matches the approved teaser look: subtle white gradient over the LEFT ~18%
-        at <=55% opacity with ease-out (strength = 0.55 * t**1.5).
+        The left ~18% white fade from directive 2026-09-13 was removed on
+        2026-11-24 — covers are now full-bleed (nothing consumes the ivory
+        column; the app renders its own scrim + title over the hero).
         Returns JPEG bytes or None on failure.
         """
         try:
@@ -1814,17 +1817,6 @@ Return ONLY valid JSON:
             # The gpt-image watermark sits in the bottom ~14% of the raw frame
             # (verified by pixel scan) — crop 15% to clear it fully.
             img = img.crop((0, 0, w, int(h * 0.85)))
-            w, h = img.size
-            overlay = Image.new("RGB", (w, h), (255, 255, 255))
-            mask = Image.new("L", (w, h), 0)
-            px = mask.load()
-            fade_w = max(1, int(w * 0.18))
-            for x in range(fade_w):
-                t = x / fade_w
-                strength = int(140 * ((1 - t) ** 1.5))
-                for y in range(h):
-                    px[x, y] = strength
-            img = Image.composite(overlay, img, mask)
             out = _io.BytesIO()
             img.save(out, "JPEG", quality=88)
             return out.getvalue()
@@ -1834,7 +1826,7 @@ Return ONLY valid JSON:
 
     def generate_painting_cover(self, title: str, category: str = "article") -> Optional[str]:
         """Generate ONE classical-painting cover (no baked text) via /image_1/generate,
-        post-process (watermark crop + left fade), upload, return the public URL."""
+        post-process (watermark crop), upload, return the public URL."""
         if not self.services_password:
             logger.error("[cover] SERVICES_PASSWORD not available")
             return None
