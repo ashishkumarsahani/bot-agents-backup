@@ -147,11 +147,12 @@ Festival calendar data used for themed post generation.
 }
 ```
 
-## Local State Files
+## Generator State (Mongo `bot_config`)
 
-These JSON files are stored on the local server (not in Firestore):
+Rotation state lives in Mongo `dhyanapp.bot_config`, one doc per generator
+(`_id: "<name>_state"`, contents under `state`; see `bot_state.py`).
 
-### rotation_state.json
+### persona_post_rotation_state
 ```json
 {
   "last_date": "2026-02-14",
@@ -160,7 +161,7 @@ These JSON files are stored on the local server (not in Firestore):
 }
 ```
 
-### quote_rotation_state.json
+### persona_quote_rotation_state
 ```json
 {
   "last_date": "2026-02-14",
@@ -168,7 +169,9 @@ These JSON files are stored on the local server (not in Firestore):
 }
 ```
 
-### user_engagement_state.json
+## Local State Files
+
+### user_engagement_state.json (beside `user_post_engagement.py`)
 ```json
 {
   "last_checked_ms": 1768636722010,

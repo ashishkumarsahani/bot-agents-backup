@@ -3,40 +3,42 @@
 ## Overview
 
 Two types of content are generated daily by bot personas:
-- **Quotes** (6:00 AM IST) - Authentic quotes from spiritual teachers with persona commentary
-- **Content Posts** (6:00 PM IST) - Original spiritual/wellness content with generated images
+- **Quotes** (00:30 IST) - Authentic quotes from spiritual teachers with persona commentary
+- **Content Posts** (12:30 IST) - Original spiritual/wellness content with generated images
 
 Both follow the same high-level flow: rotate bot -> generate content -> create image -> publish to Firestore.
 
 ## Schedule
 
-| Time (IST) | UTC | Script | Generator |
-|------------|-----|--------|-----------|
-| 6:00 AM | 00:30 UTC | `run_persona_quotes.sh` | `persona_quote_generator.py` |
-| 6:00 PM | 12:30 UTC | `run_persona_posts.sh` | `persona_post_generator.py` |
+| Time (IST) | Beat job | Agent id | Generator |
+|------------|----------|----------|-----------|
+| 00:30 | `bot_persona_quotes` | `persona-quote-bot` | `persona_quote_generator.py` |
+| 12:30 | `bot_persona_posts` | `persona-post-bot` | `persona_post_generator.py` |
 
-Crontab entries:
-```cron
-30 0 * * * /home/admin/bot_agents/dhyanapp-content-agent/run_persona_quotes.sh
-30 12 * * * /home/admin/bot_agents/dhyanapp-content-agent/run_persona_posts.sh
-```
+dhyan-triggers Celery beat runs these only on the MongoDB replica-set primary
+(`src/dhyan_triggers/host_jobs_registry.py`), as
+`run_agent.py <agent-id> <generator> --run-now --single --no-engagement` in this
+repo's `.venv`. `run_agent.py` skips the run if the agent is disabled in Mongo
+`bot_config` / `_id: "agents_enabled"`. View, run or pause them at Creator Tools
+`/cron-jobs`.
 
-Both scripts run with `--run-now --single --no-engagement` flags:
+Flags:
 - `--run-now`: Execute immediately (don't wait for schedule)
 - `--single`: Generate one post only (not all today's posters)
-- `--no-engagement`: Skip local engagement (Cloud Functions handle it)
+- `--no-engagement`: Skip local engagement (dhyan-triggers bot engagement handles it)
 
 ## Bot Rotation
 
-Bots are selected via round-robin rotation. Each generator maintains its own state file.
+Bots are selected via round-robin rotation. Each generator keeps its own state
+in Mongo `bot_config` (field `state`, see `bot_state.py`):
 
-**State files:**
-- Posts: `rotation_state.json` - tracks `poster_index` (0-7)
-- Quotes: `quote_rotation_state.json` - tracks `poster_index` (0-7)
+**State docs:**
+- Posts: `_id: "persona_post_rotation_state"` - tracks `poster_index` (0-7)
+- Quotes: `_id: "persona_quote_rotation_state"` - tracks `poster_index` (0-7)
 
 **Rotation logic:**
 ```
-1. Load state file -> get current poster_index
+1. Load state doc -> get current poster_index
 2. Select accounts[poster_index] as today's poster
 3. Increment poster_index (wraps at 8 -> 0)
 4. Save updated state with today's date
@@ -44,7 +46,7 @@ Bots are selected via round-robin rotation. Each generator maintains its own sta
 
 With 8 bots and 1 post/day each type, every bot posts once every 8 days.
 
-**Example state (`rotation_state.json`):**
+**Example `state` (`persona_post_rotation_state`):**
 ```json
 {
   "last_date": "2026-02-14",
@@ -118,7 +120,7 @@ With 8 bots and 1 post/day each type, every bot posts once every 8 days.
 ### Step Details
 
 #### 1. Bot Rotation
-- Reads `rotation_state.json`
+- Reads `persona_post_rotation_state` (Mongo `bot_config`)
 - Selects next bot by `poster_index`
 - Increments and saves index
 
@@ -160,7 +162,7 @@ With 8 bots and 1 post/day each type, every bot posts once every 8 days.
 
 Similar to content posts with these differences:
 
-- Uses `quote_rotation_state.json` for separate rotation
+- Uses `persona_quote_rotation_state` for separate rotation
 - Searches specifically for authentic quotes from the bot's followed teachers/scriptures
 - Falls back to AI-generated quotes if web search doesn't find good results
 - Uses language-specific fonts for text overlay:
@@ -190,7 +192,7 @@ Similar to content posts with these differences:
 ## CLI Reference
 
 ```bash
-# Production (used by cron)
+# Production (what dhyan-triggers beat runs, via run_agent.py)
 python persona_post_generator.py --run-now --single --no-engagement
 
 # Test specific account

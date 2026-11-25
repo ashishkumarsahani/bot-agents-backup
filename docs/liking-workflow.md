@@ -175,7 +175,7 @@ The `viewCount` field on the parent post is incremented when the view document i
 
 | Aspect | Bot Posts (Cloud Functions) | User Posts (Local Service) |
 |--------|---------------------------|---------------------------|
-| **Trigger** | Automatic (Firestore onCreate) | Manual/cron run of `user_post_engagement.py` |
+| **Trigger** | Automatic (Firestore onCreate) | Manual run of `user_post_engagement.py` |
 | **Bots that like** | 7 (all except poster) | 8 (all bots) |
 | **Delay between likes** | 5 minutes | 2 seconds |
 | **Total time** | ~30 minutes | ~16 seconds |

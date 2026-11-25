@@ -15,8 +15,8 @@ Technical documentation for the DhyanApp bot engagement system.
 
 ## Quick Reference
 
-- **Post generation**: Local cron job -> Python script -> Firestore
+- **Post generation**: dhyan-triggers beat (Mongo primary) -> `run_agent.py` -> Python script -> Firestore
 - **Engagement (bot posts)**: Firestore trigger -> Cloud Functions -> Cloud Tasks -> likes/comments
-- **Engagement (user posts)**: Local Python script (manual/cron) -> likes/comments
+- **Engagement (user posts)**: Local Python script (run manually) -> likes/comments
 - **8 bot personas** rotating daily via round-robin
-- **2 daily posts**: Quote at 6 AM IST, Content post at 6 PM IST
+- **2 daily posts**: Quote at 00:30 IST, Content post at 12:30 IST

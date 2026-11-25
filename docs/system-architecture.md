@@ -4,7 +4,7 @@
 
 The DhyanApp bot system has two main execution environments that work together:
 
-1. **Local Server** (cron jobs) - Generates and publishes posts/quotes
+1. **Scheduled generators** (dhyan-triggers beat, on the MongoDB primary) - Generates and publishes posts/quotes
 2. **Firebase Cloud Functions** - Handles automatic engagement (likes and comments)
 
 A third component handles engagement with real user posts:
@@ -14,13 +14,13 @@ A third component handles engagement with real user posts:
 ## Architecture Diagram
 
 ```
-                          LOCAL SERVER (Cron Jobs)
+            DHYAN-TRIGGERS BEAT -> run_agent.py (Mongo primary)
 ┌──────────────────────────────────────────────────────────────────────┐
 │                                                                      │
-│  6:00 AM IST                           6:00 PM IST                  │
+│  00:30 IST                             12:30 IST                    │
 │  ┌──────────────────┐                  ┌──────────────────┐         │
-│  │ run_persona_     │                  │ run_persona_     │         │
-│  │ quotes.sh        │                  │ posts.sh         │         │
+│  │ persona-quote-   │                  │ persona-post-    │         │
+│  │ bot              │                  │ bot              │         │
 │  └────────┬─────────┘                  └────────┬─────────┘         │
 │           │                                     │                    │
 │           ▼                                     ▼                    │
@@ -121,5 +121,8 @@ A third component handles engagement with real user posts:
 | `user_post_engagement.py` | `dhyanapp-content-agent/` | Engagement with real user posts |
 | `firestore_service.py` | `dhyanapp-content-agent/` | Firestore connection and operations |
 | `bot_accounts.json` | `dhyanapp-content-agent/` | Bot persona configurations |
-| `botEngagement.js` | `cloud-functions/` | Cloud function engagement logic |
-| `index.js` | `cloud-functions/` | Cloud function exports |
+| `run_agent.py` | `dhyanapp-content-agent/` | Enablement check + run (called by dhyan-triggers beat) |
+| `bot_state.py` | `dhyanapp-content-agent/` | Generator state + per-day claims (Mongo `bot_config`) |
+
+The `cloud-functions/` folder has been removed; bot engagement now runs as the
+dhyan-triggers `tasks/bot_engagement.py` Celery tasks.

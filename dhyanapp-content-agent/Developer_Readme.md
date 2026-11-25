@@ -4,8 +4,8 @@
 
 This system automates content generation and engagement for DhyanApp, a spiritual meditation app. It consists of two main components:
 
-1. **Local Cron Jobs** (this server) - Generate daily posts and quotes
-2. **Firebase Cloud Functions** - Handle automatic engagement (likes/comments)
+1. **Scheduled generators** (this repo) - Generate daily posts and quotes; scheduled by dhyan-triggers Celery beat on the MongoDB replica-set primary
+2. **Bot engagement** - Automatic likes/comments, now the dhyan-triggers `tasks/bot_engagement.py` Celery tasks (the Firebase Cloud Functions folder was removed; the diagram below shows the original design)
 
 ---
 
@@ -13,11 +13,11 @@ This system automates content generation and engagement for DhyanApp, a spiritua
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│                           LOCAL SERVER (Cron Jobs)                          │
+│                   DHYAN-TRIGGERS BEAT (Mongo primary)                       │
 │                                                                             │
 │  ┌─────────────────────┐       ┌─────────────────────┐                     │
-│  │  run_persona_quotes │       │  run_persona_posts  │                     │
-│  │    (6:00 AM IST)    │       │    (6:00 PM IST)    │                     │
+│  │  persona-quote-bot  │       │  persona-post-bot   │                     │
+│  │    (00:30 IST)      │       │    (12:30 IST)      │                     │
 │  └──────────┬──────────┘       └──────────┬──────────┘                     │
 │             │                             │                                 │
 │             ▼                             ▼                                 │
@@ -91,41 +91,23 @@ Bot account configuration is stored in:
 
 ---
 
-## Component 1: Local Cron Jobs (Post/Quote Generation)
+## Component 1: Scheduled Generators (Post/Quote Generation)
 
-### Location
-```
-/home/admin/bot_agents/dhyanapp-content-agent/
-```
+### Schedule
+dhyan-triggers Celery beat runs these only on the MongoDB replica-set primary
+(`src/dhyan_triggers/host_jobs_registry.py`, `bot_*` jobs). Each run executes
+`run_agent.py <agent-id> <script> [args]` in this repo's `.venv`; `run_agent.py`
+checks enablement (Mongo `bot_config` / `_id: "agents_enabled"`) and then runs
+the generator. View, run or pause the jobs at Creator Tools `/cron-jobs`.
 
-### Cron Schedule
-```bash
-# Daily quote at 6:00 AM IST (00:30 UTC)
-30 0 * * * /home/admin/bot_agents/dhyanapp-content-agent/run_persona_quotes.sh >> quote_cron.log 2>&1
-
-# Daily post at 6:00 PM IST (12:30 UTC)
-30 12 * * * /home/admin/bot_agents/dhyanapp-content-agent/run_persona_posts.sh >> post_cron.log 2>&1
-```
-
-### Scripts
-
-#### `run_persona_quotes.sh`
-```bash
-#!/bin/bash
-cd /home/admin/bot_agents/dhyanapp-content-agent
-.venv/bin/python persona_quote_generator.py --run-now --single --no-engagement
-```
-
-#### `run_persona_posts.sh`
-```bash
-#!/bin/bash
-cd /home/admin/bot_agents/dhyanapp-content-agent
-.venv/bin/python persona_post_generator.py --run-now --single --no-engagement
-```
+| Time (IST) | Job | Command |
+|------------|-----|---------|
+| 00:30 | `bot_persona_quotes` | `run_agent.py persona-quote-bot persona_quote_generator.py --run-now --single --no-engagement` |
+| 12:30 | `bot_persona_posts` | `run_agent.py persona-post-bot persona_post_generator.py --run-now --single --no-engagement` |
 
 ### Post Generation Flow
 
-1. **Bot Selection**: Uses round-robin rotation stored in `rotation_state.json` / `quote_rotation_state.json`
+1. **Bot Selection**: Uses round-robin rotation stored in Mongo `bot_config` (`persona_post_rotation_state` / `persona_quote_rotation_state`, see `bot_state.py`)
 2. **Content Generation**:
    - Searches web for authentic quotes/teachings using SerperDev API
    - Falls back to AI-generated content if search fails
@@ -145,8 +127,8 @@ cd /home/admin/bot_agents/dhyanapp-content-agent
 | `persona_post_generator.py` | Generates daily content posts |
 | `firestore_service.py` | Firestore connection and operations |
 | `bot_accounts.json` | Bot account configurations |
-| `rotation_state.json` | Tracks which bot posts next (posts) |
-| `quote_rotation_state.json` | Tracks which bot posts next (quotes) |
+| `bot_state.py` | Rotation state + per-day claims in Mongo `bot_config` |
+| `run_agent.py` | Enablement check, then runs the generator (called by beat) |
 
 ### Command Line Options
 
@@ -166,17 +148,11 @@ python persona_quote_generator.py --account dhyani --run-now
 
 ---
 
-## Component 2: Firebase Cloud Functions (Automatic Engagement)
+## Component 2: Bot Engagement (Automatic Likes/Comments)
 
-### Location
-```
-/home/admin/bot_agents/cloud-functions/
-├── index.js              # Main entry point
-├── botEngagement.js      # Bot engagement functions
-├── package.json          # Dependencies
-├── firebase.json         # Firebase config
-└── .firebaserc           # Project config
-```
+> The `cloud-functions/` folder has been removed. Engagement now runs as the
+> dhyan-triggers `tasks/bot_engagement.py` Celery tasks, triggered on post
+> insert. The function descriptions below record the original design.
 
 ### Cloud Functions
 
@@ -293,39 +269,18 @@ Stores API keys (OPENAI_API_KEY only - no longer needs SERPER_API_KEY for bot en
 
 ## Deployment
 
-### Local Cron Jobs
-Cron jobs are already configured. To verify:
-```bash
-crontab -l
-```
-
-### Cloud Functions (Bot Engagement)
-```bash
-cd /home/admin/bot_agents/cloud-functions
-npm run deploy:engagement
-# Or manually:
-firebase deploy --only functions:onPostCreated,functions:processComment,functions:processLike --project dhyanapp-90de4
-```
+### Scheduled Generators
+Schedules live in dhyan-triggers (`host_jobs_registry.py`) and are shipped by
+its deploy workflow; this repo only needs to be checked out with a `.venv` on
+each host.
 
 ---
 
 ## Monitoring
 
-### Local Logs
-```bash
-# Quote generation logs
-tail -f /home/admin/bot_agents/dhyanapp-content-agent/quote_cron.log
-
-# Post generation logs
-tail -f /home/admin/bot_agents/dhyanapp-content-agent/post_cron.log
-```
-
-### Cloud Function Logs
-```bash
-firebase functions:log --project dhyanapp-90de4 --only onPostCreated
-firebase functions:log --project dhyanapp-90de4 --only processComment
-firebase functions:log --project dhyanapp-90de4 --only processLike
-```
+### Run History
+Each run's status and output tail are in Mongo `cron_job_runs`, shown on
+Creator Tools `/cron-jobs`.
 
 ### Check Today's Posts
 ```bash
@@ -348,14 +303,14 @@ for p in posts:
 
 ### Run Quote Generation Manually
 ```bash
-cd /home/admin/bot_agents/dhyanapp-content-agent
-./run_persona_quotes.sh
+cd dhyanapp-content-agent
+.venv/bin/python run_agent.py persona-quote-bot persona_quote_generator.py --run-now --single --no-engagement
 ```
 
 ### Run Post Generation Manually
 ```bash
-cd /home/admin/bot_agents/dhyanapp-content-agent
-./run_persona_posts.sh
+cd dhyanapp-content-agent
+.venv/bin/python run_agent.py persona-post-bot persona_post_generator.py --run-now --single --no-engagement
 ```
 
 ### Sync Bot Accounts to Firestore
@@ -379,22 +334,16 @@ print('Bot accounts synced to Firestore')
 ## Troubleshooting
 
 ### Posts not being generated
-1. Check cron is running: `crontab -l`
-2. Check logs: `tail -50 quote_cron.log`
+1. Check the job on Creator Tools `/cron-jobs` (last run, output tail, paused?)
+2. Check the agent is enabled in Mongo `bot_config` / `_id: "agents_enabled"`
 3. Verify Firebase credentials: `cat firebase_credentials.json | head -5`
-4. Run manually to see errors: `./run_persona_quotes.sh`
+4. Run manually to see errors (see Manual Operations above)
 
 ### Engagement not working
-1. Check cloud function logs:
-   ```bash
-   cd /home/admin/bot_agents/cloud-functions
-   npm run logs
-   # Or: firebase functions:log --project dhyanapp-90de4 --only onPostCreated
-   ```
-2. Verify Cloud Tasks queue exists in GCP Console
-3. Check `botConfig/accounts` document exists in Firestore
-4. Verify `config/secrets` has `OPENAI_API_KEY`
-5. If post is not spiritual themed, comment will be skipped (check logs for "not spiritual themed")
+1. Check the dhyan-triggers Celery worker logs (`tasks/bot_engagement.py`)
+2. Check `botConfig/accounts` document exists in Firestore
+3. Verify `config/secrets` has `OPENAI_API_KEY`
+4. If post is not spiritual themed, comment will be skipped (check logs for "not spiritual themed")
 
 ### Bot account issues
 1. Verify user IDs match in Firebase Auth

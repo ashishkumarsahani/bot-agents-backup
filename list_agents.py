@@ -7,7 +7,12 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 
-ENABLED_STATE_FILE = Path("/home/admin/bot_agents/dhyanapp-content-agent/agents_enabled.json")
+AGENT_DIR = Path(__file__).resolve().parent / "dhyanapp-content-agent"
+ENABLED_STATE_FILE = AGENT_DIR / "agents_enabled.json"
+# Bot runs are scheduled by dhyan-triggers beat (host_jobs_registry.py, bot_*
+# jobs, on the Mongo primary only); their output is kept in Mongo cron_job_runs
+# and shown on Creator Tools /cron-jobs.
+RUN_LOG = "Mongo cron_job_runs (Creator Tools /cron-jobs)"
 MONGODB_URI = os.getenv(
     "MONGODB_URI",
     "mongodb://dhyanadmin:Dhyan%40Mongo2026!@localhost:27017/dhyanapp?authSource=admin&replicaSet=rs0",
@@ -74,45 +79,54 @@ AGENTS = [
         "id": "persona-quote-bot",
         "name": "Persona Quote Bot",
         "description": "Generates daily spiritual quotes with images from rotating bot personas",
-        "script": "/home/admin/bot_agents/dhyanapp-content-agent/persona_quote_generator.py",
-        "cron": "30 0 * * * (6:00 AM IST daily)",
-        "log": "/home/admin/bot_agents/dhyanapp-content-agent/quote_cron.log",
+        "script": str(AGENT_DIR / "persona_quote_generator.py"),
+        "cron": "00:30 IST daily (bot_persona_quotes)",
+        "log": RUN_LOG,
         "type": "cron",
     },
     {
         "id": "persona-post-bot",
         "name": "Persona Post Bot",
         "description": "Generates daily spiritual posts with AI images from rotating bot personas",
-        "script": "/home/admin/bot_agents/dhyanapp-content-agent/persona_post_generator.py",
-        "cron": "30 12 * * * (6:00 PM IST daily)",
-        "log": "/home/admin/bot_agents/dhyanapp-content-agent/post_cron.log",
+        "script": str(AGENT_DIR / "persona_post_generator.py"),
+        "cron": "12:30 IST daily (bot_persona_posts)",
+        "log": RUN_LOG,
         "type": "cron",
     },
     {
         "id": "gita-post-bot",
         "name": "Bhagavad Gita Post Bot",
         "description": "Posts one Krishna-spoken verse per day with AI infographic images",
-        "script": "/home/admin/bot_agents/dhyanapp-content-agent/gita_post_generator.py",
-        "cron": "0 7 * * * (7:00 AM IST daily)",
-        "log": "/home/admin/bot_agents/dhyanapp-content-agent/gita_cron.log",
+        "script": str(AGENT_DIR / "gita_post_generator.py"),
+        "cron": "07:00 IST daily (bot_gita_post)",
+        "log": RUN_LOG,
         "type": "cron",
     },
     {
         "id": "scripture-post-bot",
         "name": "Scripture Post Bot (Aditya Karn)",
         "description": "Posts from non-Gita Hindu scriptures on alternate days with tone-matched reflections",
-        "script": "/home/admin/bot_agents/dhyanapp-content-agent/scripture_post_generator.py",
-        "cron": "0 8 * * * (8:00 AM IST, alternate-day logic)",
-        "log": "/home/admin/bot_agents/dhyanapp-content-agent/scripture_cron.log",
+        "script": str(AGENT_DIR / "scripture_post_generator.py"),
+        "cron": "08:00 IST daily, alternate-day logic (bot_scripture_post)",
+        "log": RUN_LOG,
+        "type": "cron",
+    },
+    {
+        "id": "magazine-article-bot",
+        "name": "Magazine Article Bot",
+        "description": "Turns Tattvaloka magazine articles into long-form articles on an alternate-day schedule",
+        "script": str(AGENT_DIR / "magazine_article_generator.py"),
+        "cron": "05:30 IST daily (bot_magazine_article)",
+        "log": RUN_LOG,
         "type": "cron",
     },
     {
         "id": "youtube-post-bot",
         "name": "YouTube Post Bot",
         "description": "Reposts a Short from each persona's source channels as a video post with a persona-voiced reaction",
-        "script": "/home/admin/bot_agents/dhyanapp-content-agent/youtube_post_generator.py",
-        "cron": "Daily (per-bot 3-day cooldown)",
-        "log": "/home/admin/bot_agents/dhyanapp-content-agent/youtube_cron.log",
+        "script": str(AGENT_DIR / "youtube_post_generator.py"),
+        "cron": "05:00 IST daily, plus all-bots scan 06:35 & 18:30 (per-bot 3-day cooldown)",
+        "log": RUN_LOG,
         "type": "cron",
         "health_id": "youtube_post_health",
     },
@@ -120,9 +134,9 @@ AGENTS = [
         "id": "youtube-community-bot",
         "name": "YouTube Community Post Bot",
         "description": "Mirrors the newest image post from each persona's Community-tab channels as a multi-image post (verbatim + attribution)",
-        "script": "/home/admin/bot_agents/dhyanapp-content-agent/youtube_community_post_generator.py",
-        "cron": "Daily (per-bot 3-day cooldown)",
-        "log": "/home/admin/bot_agents/dhyanapp-content-agent/youtube_community_cron.log",
+        "script": str(AGENT_DIR / "youtube_community_post_generator.py"),
+        "cron": "18:15 IST daily, plus all-bots scan 06:35 & 18:30 (per-bot 3-day cooldown)",
+        "log": RUN_LOG,
         "type": "cron",
         "health_id": "youtube_community_health",
     },
@@ -146,21 +160,12 @@ AGENTS = [
     },
     {
         "name": "Celery Beat Scheduler",
-        "description": "Coordinates scheduled Celery tasks across all queues",
+        "description": "Fires every scheduled job (in-process tasks + host_jobs_registry), on the Mongo primary only",
         "script": "/home/admin/dhyan-triggers/src/dhyan_triggers/celery_app.py",
         "cron": "Persistent service",
         "log": "Celery beat logs",
         "type": "service",
         "process_grep": "celery.*beat",
-    },
-    {
-        "name": "Migration Watcher (Legacy)",
-        "description": "Legacy change stream watcher for dhyanapp-services migration",
-        "script": "/home/admin/dhyanapp-services/migration/services/run_watcher.py",
-        "cron": "Persistent service",
-        "log": "stdout",
-        "type": "service",
-        "process_grep": "migration.services.run_watcher",
     },
 ]
 
@@ -224,7 +229,7 @@ def main():
             else:
                 status = "\033[91mSTOPPED\033[0m"
         else:
-            # Cron job — check enabled state, script existence
+            # Beat-scheduled bot — check enabled state, script existence
             agent_id = agent.get("id")
             is_enabled = enabled_state.get(agent_id, True) if agent_id else True
             script_exists = os.path.exists(agent["script"])
@@ -233,7 +238,7 @@ def main():
             elif not script_exists:
                 status = "\033[91mSCRIPT MISSING\033[0m"
             else:
-                status = "\033[93mCRON SCHEDULED\033[0m"
+                status = "\033[93mSCHEDULED (dhyan-triggers beat)\033[0m"
 
         # Log info
         log_path = agent["log"]

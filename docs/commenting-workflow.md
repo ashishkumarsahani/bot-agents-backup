@@ -333,7 +333,7 @@ All paths enforce these rules:
 
 | Aspect | Cloud Functions | Local Service | User Engagement |
 |--------|----------------|---------------|-----------------|
-| **Trigger** | Firestore onCreate | Post generator flag | Manual/cron |
+| **Trigger** | Firestore onCreate | Post generator flag | Manual |
 | **Bots commenting** | 2 | 7 (all non-poster) | 2 (random) |
 | **Comment length** | 10-40 words | 15-40 words | 20-50 words |
 | **Comment types** | Regular only | Regular + Anecdotes + Replies | Regular only |

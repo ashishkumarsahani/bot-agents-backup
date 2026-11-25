@@ -81,21 +81,19 @@ Configured in `bot_accounts.json`. Each account has:
 
 ## Schedule
 
-Managed via cron jobs:
+Scheduled by dhyan-triggers Celery beat (`src/dhyan_triggers/host_jobs_registry.py`,
+`bot_*` jobs), which runs only on the MongoDB replica-set primary and calls
+`run_agent.py <agent-id> <script>` (or `run_all_bots_content.py`) in this repo's
+`.venv`. View, run or pause them at Creator Tools `/cron-jobs`.
 
-| Time (IST) | Task | Description |
-|------------|------|-------------|
-| 6:00 AM | Quote | One quote post with engagement |
-| 6:00 PM | Post | One regular post with engagement |
+| Time (IST) | Job | Command |
+|------------|-----|---------|
+| 00:30 | Quote | `run_agent.py persona-quote-bot persona_quote_generator.py --run-now --single --no-engagement` |
+| 12:30 | Post | `run_agent.py persona-post-bot persona_post_generator.py --run-now --single --no-engagement` |
 
-**Crontab entries:**
-```cron
-# 6 AM IST (0:30 UTC) - Single quote with engagement
-30 0 * * * /home/admin/bot_agents/dhyanapp-content-agent/run_persona_quotes.sh
-
-# 6 PM IST (12:30 UTC) - Single post with engagement
-30 12 * * * /home/admin/bot_agents/dhyanapp-content-agent/run_persona_posts.sh
-```
+Enablement is Mongo `bot_config` / `_id: "agents_enabled"`; rotation state is
+`bot_config` / `_id: "persona_post_rotation_state"` and `"persona_quote_rotation_state"`
+(see `bot_state.py`).
 
 ## Configuration
 
@@ -120,8 +118,7 @@ dhyanapp-content-agent/
 ├── persona_quote_generator.py   # Quote generator with image overlay
 ├── engagement_service.py        # Likes and comments automation
 ├── bot_accounts.json            # Bot persona configurations
-├── rotation_state.json          # Post rotation tracking
-├── quote_rotation_state.json    # Quote rotation tracking
+├── bot_state.py                 # Rotation state + per-day claims (Mongo bot_config)
 ├── firebase_credentials.json    # Firebase service account
 ├── fonts/                       # Custom fonts for quote images
 │   ├── Samarkan.ttf
@@ -130,10 +127,8 @@ dhyanapp-content-agent/
 │   ├── PlayfairDisplay-Bold.ttf
 │   ├── CormorantGaramond-Bold.ttf
 │   └── Philosopher-Bold.ttf
-├── run_persona_posts.sh         # Cron script for posts
-├── run_persona_quotes.sh        # Cron script for quotes
-├── post_cron.log                # Post generation logs
-└── quote_cron.log               # Quote generation logs
+├── run_agent.py                 # Enablement check + run (called by dhyan-triggers beat)
+└── check_agent.py               # Reads bot_config agents_enabled
 ```
 
 ## Image Styles
@@ -175,14 +170,8 @@ python persona_quote_generator.py --show-rotation
 
 ## Logs
 
-- `post_cron.log` - Daily post generation logs
-- `quote_cron.log` - Daily quote generation logs
-
-View recent activity:
-```bash
-tail -100 post_cron.log
-tail -100 quote_cron.log
-```
+Each scheduled run's status and output tail are recorded by dhyan-triggers in
+Mongo `cron_job_runs`; view them on Creator Tools `/cron-jobs`.
 
 ## Dependencies
 
