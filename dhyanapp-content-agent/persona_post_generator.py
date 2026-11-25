@@ -19,7 +19,7 @@ import uuid
 import http.client
 import requests
 import time
-from datetime import datetime, date
+from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from typing import Optional, Tuple
@@ -38,9 +38,12 @@ logger = logging.getLogger(__name__)
 
 # Configuration
 IST = ZoneInfo("Asia/Kolkata")
-ROTATION_STATE_FILE = Path(__file__).parent / "rotation_state.json"
+# Rotation state + per-day claim: Mongo bot_config/_id=persona_post_rotation_state
+# (was rotation_state.json beside this script; see bot_state.py)
+ROTATION_STATE_NAME = "persona_post_rotation"
 
 from bot_personas_store import get_all_personas
+from bot_state import load_state, save_state, claim_day, release_day, today_ist
 
 # API Configuration
 SERPER_API_KEY = os.getenv("SERPER_API_KEY", "d85ad7c3297a1e315dd011b058b5d81c749fd07b")
@@ -58,14 +61,11 @@ from botocore.client import Config as BotoConfig
 MONGODB_URI = os.getenv("MONGODB_URI", "mongodb://dhyanadmin:Dhyan%40Mongo2026!@localhost:27017/dhyanapp?authSource=admin&replicaSet=rs0")
 
 # MinIO Configuration
-_minio_host = os.getenv("MINIO_ENDPOINT", "localhost")
-_minio_port = os.getenv("MINIO_PORT", "9000")
-MINIO_ENDPOINT = _minio_host if ":" in _minio_host else f"{_minio_host}:{_minio_port}"
-MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY", "minioadmin")
-MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY", "minioadmin")
-MINIO_BUCKET = os.getenv("MINIO_BUCKET", "dhyanapp-recordings")
-MINIO_SECURE = os.getenv("MINIO_SECURE", "false").lower() == "true"
-MINIO_PUBLIC_URL = os.getenv("MINIO_PUBLIC_URL", "https://storage.dhyanapp.org")
+# SeaweedFS S3 settings shared with dhyanapp-services (see storage_config.py)
+from storage_config import (
+    MINIO_ENDPOINT, MINIO_ACCESS_KEY, MINIO_SECRET_KEY,
+    MINIO_BUCKET, MINIO_SECURE, MINIO_PUBLIC_URL,
+)
 
 # Image Style Options for variety in post images
 IMAGE_STYLES = [
@@ -240,20 +240,16 @@ class PersonaPostGenerator:
             return {}
 
     def _load_rotation_state(self) -> dict:
-        """Load rotation state from file."""
-        try:
-            if ROTATION_STATE_FILE.exists():
-                with open(ROTATION_STATE_FILE, 'r') as f:
-                    return json.load(f)
-        except Exception as e:
-            logger.error(f"[ERROR] Failed to load rotation state: {e}")
-        return {"last_date": None, "poster_index": 0, "commenter_index": 2}
+        """Load rotation state from Mongo (raises if Mongo is unreachable)."""
+        return load_state(
+            ROTATION_STATE_NAME,
+            {"last_date": None, "poster_index": 0, "commenter_index": 2},
+        )
 
     def _save_rotation_state(self):
-        """Save rotation state to file."""
+        """Save rotation state to Mongo."""
         try:
-            with open(ROTATION_STATE_FILE, 'w') as f:
-                json.dump(self.rotation_state, f, indent=2)
+            save_state(ROTATION_STATE_NAME, self.rotation_state)
         except Exception as e:
             logger.error(f"[ERROR] Failed to save rotation state: {e}")
 
@@ -394,7 +390,7 @@ Return ONLY valid JSON."""
             List of 2 account dictionaries for today's posters
         """
         account_keys = list(self.accounts.keys())
-        today = date.today().isoformat()
+        today = today_ist()
 
         # Check if we need to rotate (new day)
         if self.rotation_state.get("last_date") != today:
@@ -880,17 +876,43 @@ Strictly follow the {selected_style['name']} art style."""
         Returns:
             List of created post IDs
         """
-        from engagement_service import get_engagement_service
-
         logger.info("=" * 60)
         logger.info("PERSONA-BASED POST GENERATOR - DAILY RUN")
-        logger.info(f"Date: {date.today()}")
+        logger.info(f"Date: {today_ist()}")
         logger.info(f"Time: {datetime.now(IST).strftime('%Y-%m-%d %H:%M:%S IST')}")
         if single_post:
             logger.info("Mode: SINGLE POST")
         logger.info("=" * 60)
 
+        # Per-day guard: one daily run per IST date across all hosts/processes.
+        today_iso = today_ist()
+        if not claim_day(ROTATION_STATE_NAME, today_iso):
+            logger.info(f"Today's persona post ({today_iso}) already claimed by another run. Skipping.")
+            return []
+
         post_ids = []
+        try:
+            self._run_claimed_daily_posts(
+                post_ids, enable_engagement, min_delay_minutes, max_delay_minutes,
+                test_mode, single_post,
+            )
+        finally:
+            if not post_ids:
+                # Nothing published: free the day so a later retry can post.
+                try:
+                    release_day(ROTATION_STATE_NAME, today_iso)
+                except Exception as e:
+                    logger.error(f"[ERROR] Failed to release day claim: {e}")
+        return post_ids
+
+    def _run_claimed_daily_posts(self, post_ids: list, enable_engagement: bool,
+                                 min_delay_minutes: int, max_delay_minutes: int,
+                                 test_mode: bool, single_post: bool) -> None:
+        """Body of run_daily_posts once today's claim is held; appends to post_ids."""
+        from engagement_service import get_engagement_service
+
+        # Fresh read: another host may have rotated since this process started.
+        self.rotation_state = self._load_rotation_state()
         posters = self.get_todays_posters()
 
         # If single_post mode, only use the first poster
@@ -928,8 +950,6 @@ Strictly follow the {selected_style['name']} art style."""
         logger.info("=" * 60)
         logger.info(f"COMPLETED: Created {len(post_ids)} posts with engagement")
         logger.info("=" * 60)
-
-        return post_ids
 
 
 # Singleton instance

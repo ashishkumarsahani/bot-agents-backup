@@ -6,7 +6,6 @@ It provides a CLI interface to:
 - Manage webpage URLs and indexing
 - Generate quotes from indexed content
 - Post quotes to Firestore
-- Run the scheduler for daily automated posting
 
 Usage:
     python auto_quote_service.py [command]
@@ -15,14 +14,15 @@ Commands:
     index       - Index webpages from managed URLs
     generate    - Generate a quote from indexed content
     post        - Generate and post a quote to Firestore
-    schedule    - Start the scheduler daemon (runs at 6 AM IST)
     stats       - Show statistics
     streamlit   - Launch the Streamlit web interface
 """
 
 import argparse
 import json
+import logging
 import sys
+import uuid
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -32,11 +32,102 @@ from vector_store_service import get_vector_store_service
 from webpage_scraper_service import get_webpage_scraper_service
 from quote_generator_service import get_quote_generator_service
 from firestore_service import get_firestore_service
-from scheduler_service import generate_and_post_quote, run_scheduler_daemon
+from image_generator_service import get_image_generator_service
 
 # Configuration
 URLS_FILE = Path(__file__).parent / "managed_urls.json"
 IST = ZoneInfo("Asia/Kolkata")
+
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+)
+logger = logging.getLogger(__name__)
+
+
+def generate_and_post_quote():
+    """
+    Generate a quote from random chunks, create an image, and post to Firestore.
+
+    Used by the `post` command (the old APScheduler daemon is gone; scheduled
+    content jobs run from dhyan-triggers beat).
+    """
+    logger.info("=" * 60)
+    logger.info("STARTING DAILY QUOTE GENERATION WITH IMAGE")
+    logger.info(f"Time: {datetime.now(IST).strftime('%Y-%m-%d %H:%M:%S IST')}")
+    logger.info("=" * 60)
+
+    try:
+        # Check vector store
+        vs = get_vector_store_service()
+        stats = vs.get_stats()
+
+        if stats.get('total_chunks', 0) == 0:
+            logger.warning("Vector store is empty. Cannot generate quotes.")
+            logger.warning("Please index some content using the Streamlit app.")
+            return False
+
+        logger.info(f"Vector store has {stats['total_chunks']} chunks")
+
+        # Generate quote
+        generator = get_quote_generator_service()
+        quote_data = generator.generate_quote_from_chunks(num_chunks=3)
+
+        if not quote_data:
+            logger.error("Failed to generate quote")
+            return False
+
+        logger.info(f"Generated quote: {quote_data['quote'][:50]}...")
+
+        # Generate post ID first (needed for image upload)
+        post_id = str(uuid.uuid4())
+        logger.info(f"Post ID: {post_id}")
+
+        # Generate image with quote
+        logger.info("Generating quote image with DALL-E 3...")
+        image_service = get_image_generator_service()
+        image_url = image_service.generate_and_upload(
+            quote=quote_data['quote'],
+            saying=quote_data['saying'],
+            post_id=post_id
+        )
+
+        if image_url:
+            logger.info(f"Image generated and uploaded successfully")
+        else:
+            logger.warning("Failed to generate image, posting without image")
+
+        # Push to Firestore
+        firestore = get_firestore_service()
+
+        if not firestore.is_connected():
+            logger.error("Firestore not connected. Cannot post quote.")
+            return False
+
+        doc_id = firestore.push_quote(
+            quote=quote_data['quote'],
+            saying=quote_data['saying'],
+            description=quote_data['description'],
+            created_at=datetime.now(IST),
+            image_url=image_url,
+            post_id=post_id
+        )
+
+        if doc_id:
+            logger.info(f"Quote posted successfully! Document ID: {doc_id}")
+            if image_url:
+                logger.info(f"Image URL: {image_url[:80]}...")
+            logger.info("=" * 60)
+            return True
+        else:
+            logger.error("Failed to post quote to Firestore")
+            return False
+
+    except Exception as e:
+        logger.error(f"Error in daily quote generation: {e}")
+        import traceback
+        logger.error(traceback.format_exc())
+        return False
 
 
 def load_urls() -> list[dict]:
@@ -197,17 +288,6 @@ def cmd_post(args):
     return success
 
 
-def cmd_schedule(args):
-    """Start the scheduler daemon."""
-    print(f"\n{'='*60}")
-    print("STARTING SCHEDULER DAEMON")
-    print(f"{'='*60}")
-    print(f"Schedule: {args.hour:02d}:{args.minute:02d} IST daily")
-    print("Press Ctrl+C to stop\n")
-
-    run_scheduler_daemon()
-
-
 def cmd_stats(args):
     """Show statistics."""
     print(f"\n{'='*60}")
@@ -273,7 +353,6 @@ Examples:
   python auto_quote_service.py generate
   python auto_quote_service.py generate --theme meditation
   python auto_quote_service.py post
-  python auto_quote_service.py schedule
   python auto_quote_service.py stats
   python auto_quote_service.py streamlit
         """
@@ -306,11 +385,6 @@ Examples:
     # Post command
     subparsers.add_parser("post", help="Generate and post a quote to Firestore")
 
-    # Schedule command
-    sched_parser = subparsers.add_parser("schedule", help="Start the scheduler daemon")
-    sched_parser.add_argument("--hour", type=int, default=6, help="Hour to run (IST, default: 6)")
-    sched_parser.add_argument("--minute", type=int, default=0, help="Minute to run (default: 0)")
-
     # Stats command
     subparsers.add_parser("stats", help="Show statistics")
 
@@ -334,8 +408,6 @@ Examples:
         cmd_generate(args)
     elif args.command == "post":
         cmd_post(args)
-    elif args.command == "schedule":
-        cmd_schedule(args)
     elif args.command == "stats":
         cmd_stats(args)
     elif args.command == "streamlit":

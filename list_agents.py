@@ -52,6 +52,15 @@ def get_health(health_id):
 
 
 def load_enabled_state():
+    # Mongo bot_config/_id=agents_enabled is authoritative; the JSON is a fallback.
+    db = _db()
+    if db is not None:
+        try:
+            doc = db["bot_config"].find_one({"_id": "agents_enabled"})
+            if doc and isinstance(doc.get("agents"), dict):
+                return doc["agents"]
+        except Exception:
+            pass
     try:
         if ENABLED_STATE_FILE.exists():
             with open(ENABLED_STATE_FILE) as f:

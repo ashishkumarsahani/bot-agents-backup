@@ -9,8 +9,10 @@ Two-level LLM pipeline:
   Level 1 (temp=0.1): classify scripture_type from verse content
   Level 2 (temp=0.8): generate post in tone matching scripture_type
 
-State persisted in scripture_post_state.json beside this script:
+State persisted in MongoDB `bot_config` / `_id: "scripture_post_state"` (field
+`state`, see bot_state.py) so any replica-set primary can run it:
   last_date, last_post_id, posted_verse_ids
+The daily run takes an atomic per-day claim on that doc before posting.
 """
 
 import base64
@@ -42,7 +44,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 IST = ZoneInfo("Asia/Kolkata")
-STATE_FILE = Path(__file__).parent / "scripture_post_state.json"
+STATE_NAME = "scripture_post"  # bot_config/_id=scripture_post_state
 SCRIPTURE_ACCOUNT_KEY = "adityakarn"
 SCRIPTURE_BOT_USER_ID = "UQqox6yuW5f8mylYoImiHwSxPm52"
 
@@ -50,7 +52,7 @@ DHYANAPP_SERVICES_URL = "https://services.dhyanapp.org"
 SCRIPTURE_IMAGE_MODEL = "gpt-image-2"
 SCRIPTURE_IMAGE_SIZE = "1024x1024"
 SCRIPTURE_IMAGE_QUALITY = "medium"
-DHYAN_LOGO_PATH = "/home/admin/dhyanapp-services/images/dhyan_logo.png"
+DHYAN_LOGO_PATH = str(Path(__file__).parent / "images" / "dhyan_logo.png")
 
 # Bhagavad Gita in all variants must never be posted by this bot
 EXCLUDED_SCRIPTURE_TITLES = {
@@ -169,6 +171,7 @@ def _flip_image_language(lang: str) -> str:
 
 
 from bot_personas_store import get_persona
+from bot_state import load_state, save_state, claim_day, release_day, today_ist
 from pymongo import MongoClient
 from llm_usage_tracker import record_openai_response, record_usage
 import claude_mini
@@ -179,14 +182,11 @@ MONGODB_URI = os.getenv(
     "MONGODB_URI",
     "mongodb://dhyanadmin:Dhyan%40Mongo2026!@localhost:27017/dhyanapp?authSource=admin&replicaSet=rs0",
 )
-_minio_host = os.getenv("MINIO_ENDPOINT", "localhost")
-_minio_port = os.getenv("MINIO_PORT", "9000")
-MINIO_ENDPOINT = _minio_host if ":" in _minio_host else f"{_minio_host}:{_minio_port}"
-MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY", "minioadmin")
-MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY", "minioadmin")
-MINIO_BUCKET = os.getenv("MINIO_BUCKET", "dhyanapp-recordings")
-MINIO_SECURE = os.getenv("MINIO_SECURE", "false").lower() == "true"
-MINIO_PUBLIC_URL = os.getenv("MINIO_PUBLIC_URL", "https://storage.dhyanapp.org")
+# SeaweedFS S3 settings shared with dhyanapp-services (see storage_config.py)
+from storage_config import (
+    MINIO_ENDPOINT, MINIO_ACCESS_KEY, MINIO_SECRET_KEY,
+    MINIO_BUCKET, MINIO_SECURE, MINIO_PUBLIC_URL,
+)
 
 
 
@@ -343,24 +343,13 @@ class ScripturePostGenerator:
             "next_image_language": "english",
         }
 
-    def _load_state(self) -> dict:
-        try:
-            if STATE_FILE.exists():
-                with open(STATE_FILE, "r") as f:
-                    loaded = json.load(f)
-                merged = self._default_state()
-                merged.update(loaded)
-                return merged
-        except Exception as e:
-            logger.error(f"[ERROR] Failed to load state: {e}")
-        return self._default_state()
+    def _load_state(self, required: bool = False) -> dict:
+        # Raises if Mongo is unreachable: never run (and later save) on defaults.
+        return load_state(STATE_NAME, self._default_state(), required=required)
 
     def _save_state(self):
         try:
-            tmp = STATE_FILE.with_suffix(".json.tmp")
-            with open(tmp, "w") as f:
-                json.dump(self.state, f, indent=2)
-            os.replace(tmp, STATE_FILE)
+            save_state(STATE_NAME, self.state)
         except Exception as e:
             logger.error(f"[ERROR] Failed to save state: {e}")
 
@@ -371,7 +360,7 @@ class ScripturePostGenerator:
             return True
         try:
             last_date = date.fromisoformat(last_date_str)
-            days_since = (date.today() - last_date).days
+            days_since = (date.fromisoformat(today_ist()) - last_date).days
             if days_since == 0:
                 logger.info("Already posted today. Skipping.")
                 return False
@@ -955,7 +944,7 @@ Keep text short enough to render cleanly on a poster. No quotation marks inside 
             return None
 
         if advance_state:
-            self.state["last_date"] = date.today().isoformat()
+            self.state["last_date"] = today_ist()
             self.state["last_post_id"] = doc_id
             self.state["next_image_language"] = _flip_image_language(image_language)
             self.state.setdefault("posted_verse_ids", []).append(str(verse["_id"]))
@@ -969,17 +958,35 @@ Keep text short enough to render cleanly on a poster. No quotation marks inside 
         return doc_id
 
     def run_daily_post(self) -> Optional[str]:
-        today_iso = date.today().isoformat()
+        today_iso = today_ist()
         logger.info("=" * 60)
         logger.info("SCRIPTURE DAILY POST GENERATOR (Aditya Karn)")
         logger.info(f"Date: {today_iso}")
         logger.info(f"Time: {datetime.now(IST).strftime('%Y-%m-%d %H:%M:%S IST')}")
         logger.info("=" * 60)
 
+        # Fresh read: another host may have posted since this process started.
+        # required=True: refuse to start the sequence over if state was never seeded.
+        self.state = self._load_state(required=True)
+
         if not self._should_post_today():
             return None
 
-        return self.generate_and_post(advance_state=True)
+        if not claim_day(STATE_NAME, today_iso):
+            logger.info(f"Today ({today_iso}) already claimed by another run. Skipping.")
+            return None
+
+        post_id = None
+        try:
+            post_id = self.generate_and_post(advance_state=True)
+        finally:
+            if not post_id:
+                # Nothing published: free the day so a later retry can post.
+                try:
+                    release_day(STATE_NAME, today_iso)
+                except Exception as e:
+                    logger.error(f"[ERROR] Failed to release day claim: {e}")
+        return post_id
 
 
 # Singleton
@@ -1031,16 +1038,14 @@ if __name__ == "__main__":
             print("[ABORT] --reset-state requires --yes-i-am-sure")
             sys.exit(1)
         state = {"last_date": None, "last_post_id": None, "posted_verse_ids": []}
-        with open(STATE_FILE, "w") as f:
-            json.dump(state, f, indent=2)
+        save_state(STATE_NAME, state)
         print("[OK] State reset to defaults.")
         sys.exit(0)
 
     if args.show_state:
         try:
-            if STATE_FILE.exists():
-                with open(STATE_FILE) as f:
-                    state = json.load(f)
+            state = load_state(STATE_NAME)
+            if state:
                 print("\n" + "=" * 60)
                 print("SCRIPTURE POST STATE (Aditya Karn)")
                 print("=" * 60)
@@ -1048,7 +1053,7 @@ if __name__ == "__main__":
                 print(f"Last post ID:  {state.get('last_post_id')}")
                 print(f"Verses posted: {len(state.get('posted_verse_ids', []))}")
             else:
-                print("No state file found.")
+                print("No state found in Mongo (bot_config/scripture_post_state).")
         except Exception as e:
             print(f"Error reading state: {e}")
         sys.exit(0)

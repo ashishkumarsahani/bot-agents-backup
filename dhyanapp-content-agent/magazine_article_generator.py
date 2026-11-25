@@ -7,8 +7,10 @@ articles published to `article_files_v1` on an alternate-day schedule.
 Cover image: landscape 1536×1024, magazine-cover style (full-bleed classical illustration
 + editorial title header). NOT an infographic poster.
 
-State persisted in magazine_article_state.json beside this script:
+State persisted in MongoDB `bot_config` / `_id: "magazine_article_state"` (field
+`state`, see bot_state.py) so any replica-set primary can run it:
   last_date, last_article_id, posted_article_ids, next_image_language
+The daily run takes an atomic per-day claim on that doc before publishing.
 """
 
 import base64
@@ -42,7 +44,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 IST = ZoneInfo("Asia/Kolkata")
-STATE_FILE = Path(__file__).parent / "magazine_article_state.json"
+STATE_NAME = "magazine_article"  # bot_config/_id=magazine_article_state
 
 # Every magazine the bot may draw from. The daily run picks TWO at random from
 # whichever of these currently have articles (see run_daily), so a magazine with
@@ -225,7 +227,7 @@ LOCAL_AI_VOICES = [
 ARTICLE_IMAGE_MODEL = "gpt-image-2"
 ARTICLE_IMAGE_SIZE = "1536x1024"   # landscape — magazine cover
 ARTICLE_IMAGE_QUALITY = "medium"
-DHYAN_LOGO_PATH = "/home/admin/dhyanapp-services/images/dhyan_logo.png"
+DHYAN_LOGO_PATH = str(Path(__file__).parent / "images" / "dhyan_logo.png")
 
 MAGAZINE_CLOSERS = [
     "जय जगद्गुरु",
@@ -699,6 +701,7 @@ def _generate_mixed_audio(self, text: str, voice_id: str, language: str,
 
 from cover_styles import COVER_STYLE_COLLECTION, get_cover_style, DEFAULT_COVER_STYLE
 from bot_personas_store import get_persona
+from bot_state import load_state, save_state, claim_day, release_day, today_ist
 from pymongo import MongoClient
 from llm_usage_tracker import record_openai_response, record_usage
 import claude_mini
@@ -709,14 +712,11 @@ MONGODB_URI = os.getenv(
     "MONGODB_URI",
     "mongodb://dhyanadmin:Dhyan%40Mongo2026!@localhost:27017/dhyanapp?authSource=admin&replicaSet=rs0",
 )
-_minio_host = os.getenv("MINIO_ENDPOINT", "localhost")
-_minio_port = os.getenv("MINIO_PORT", "9000")
-MINIO_ENDPOINT = _minio_host if ":" in _minio_host else f"{_minio_host}:{_minio_port}"
-MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY", "minioadmin")
-MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY", "minioadmin")
-MINIO_BUCKET = os.getenv("MINIO_BUCKET", "dhyanapp-recordings")
-MINIO_SECURE = os.getenv("MINIO_SECURE", "false").lower() == "true"
-MINIO_PUBLIC_URL = os.getenv("MINIO_PUBLIC_URL", "https://storage.dhyanapp.org")
+# SeaweedFS S3 settings shared with dhyanapp-services (see storage_config.py)
+from storage_config import (
+    MINIO_ENDPOINT, MINIO_ACCESS_KEY, MINIO_SECRET_KEY,
+    MINIO_BUCKET, MINIO_SECURE, MINIO_PUBLIC_URL,
+)
 
 
 class MagazineArticleGenerator:
@@ -850,27 +850,17 @@ class MagazineArticleGenerator:
             "next_image_language": "english",
         }
 
-    def _load_state(self) -> dict:
-        try:
-            if STATE_FILE.exists():
-                with open(STATE_FILE, "r") as f:
-                    loaded = json.load(f)
-                merged = self._default_state()
-                merged.update(loaded)
-                # Migrate legacy posted_article_ids into tattvaloka bucket
-                if "posted_article_ids" in merged:
-                    merged["posted_article_ids_tattvaloka"] = merged.pop("posted_article_ids")
-                return merged
-        except Exception as e:
-            logger.error(f"[ERROR] Failed to load state: {e}")
-        return self._default_state()
+    def _load_state(self, required: bool = False) -> dict:
+        # Raises if Mongo is unreachable: never run (and later save) on defaults.
+        merged = load_state(STATE_NAME, self._default_state(), required=required)
+        # Migrate legacy posted_article_ids into tattvaloka bucket
+        if "posted_article_ids" in merged:
+            merged["posted_article_ids_tattvaloka"] = merged.pop("posted_article_ids")
+        return merged
 
     def _save_state(self):
         try:
-            tmp = STATE_FILE.with_suffix(".json.tmp")
-            with open(tmp, "w") as f:
-                json.dump(self.state, f, indent=2)
-            os.replace(tmp, STATE_FILE)
+            save_state(STATE_NAME, self.state)
         except Exception as e:
             logger.error(f"[ERROR] Failed to save state: {e}")
 
@@ -880,7 +870,7 @@ class MagazineArticleGenerator:
             return True
         try:
             last_date = date.fromisoformat(last_date_str)
-            days_since = (date.today() - last_date).days
+            days_since = (date.fromisoformat(today_ist()) - last_date).days
             if days_since == 0:
                 logger.info("Already posted today. Skipping.")
                 return False
@@ -2160,7 +2150,7 @@ Return ONLY valid JSON:
             logger.warning(f"[latest_content] Insert failed (non-fatal): {e}")
 
         if advance_state:
-            self.state["last_date"] = date.today().isoformat()
+            self.state["last_date"] = today_ist()
             self.state["last_article_id"] = doc_id
             self.state["next_image_language"] = _flip_image_language(image_language)
             state_key = f"posted_article_ids_{magazine_slug}"
@@ -2191,16 +2181,37 @@ Return ONLY valid JSON:
         return pool
 
     def run_daily(self) -> Optional[str]:
-        today_iso = date.today().isoformat()
+        today_iso = today_ist()
         logger.info("=" * 60)
         logger.info("MAGAZINE ARTICLE GENERATOR — 2 random magazines/day")
         logger.info(f"Date: {today_iso}")
         logger.info(f"Time: {datetime.now(IST).strftime('%Y-%m-%d %H:%M:%S IST')}")
         logger.info("=" * 60)
 
+        # Fresh read: another host may have published since this process started.
+        # required=True: refuse to start the sequence over if state was never seeded.
+        self.state = self._load_state(required=True)
+
         if not self._should_post_today():
             return None
 
+        if not claim_day(STATE_NAME, today_iso):
+            logger.info(f"Today ({today_iso}) already claimed by another run. Skipping.")
+            return None
+
+        first_doc_id = None
+        try:
+            first_doc_id = self._run_claimed_daily()
+        finally:
+            if not first_doc_id:
+                # Nothing published: free the day so a later retry can publish.
+                try:
+                    release_day(STATE_NAME, today_iso)
+                except Exception as e:
+                    logger.error(f"[ERROR] Failed to release day claim: {e}")
+        return first_doc_id
+
+    def _run_claimed_daily(self) -> Optional[str]:
         pool = self._magazines_with_articles()
         if not pool:
             logger.warning("No magazine has any articles available — nothing to publish today.")
@@ -2271,16 +2282,14 @@ if __name__ == "__main__":
             "next_magazine": "tattvaloka",
             "next_image_language": "english",
         }
-        with open(STATE_FILE, "w") as f:
-            json.dump(state, f, indent=2)
+        save_state(STATE_NAME, state)
         print("[OK] State reset to defaults.")
         sys.exit(0)
 
     if args.show_state:
         try:
-            if STATE_FILE.exists():
-                with open(STATE_FILE) as f:
-                    state = json.load(f)
+            state = load_state(STATE_NAME)
+            if state:
                 print("\n" + "=" * 60)
                 print("MAGAZINE ARTICLE GENERATOR STATE")
                 print("=" * 60)
@@ -2292,7 +2301,7 @@ if __name__ == "__main__":
                     key = f"posted_article_ids_{slug}"
                     print(f"Articles ({slug}): {len(state.get(key, []))}")
             else:
-                print("No state file found.")
+                print("No state found in Mongo (bot_config/magazine_article_state).")
         except Exception as e:
             print(f"Error reading state: {e}")
         sys.exit(0)

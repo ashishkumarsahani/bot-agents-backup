@@ -15,6 +15,7 @@ import logging
 import os
 import random
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -45,7 +46,22 @@ MONGODB_URI = os.getenv(
     "MONGODB_URI",
     "mongodb://dhyanadmin:Dhyan%40Mongo2026!@localhost:27017/dhyanapp?authSource=admin&replicaSet=rs0",
 )
-DHYANAPP_SERVICES_URL = "https://services.dhyanapp.org"
+
+
+def _resolve_services_url() -> str:
+    """Transcript API origin (ported from run_youtube_posts.sh).
+
+    Order: $SVC_ORIGIN -> $DHYANAPP_SERVICES_URL -> Bangalore (epilepto-linux-1)
+    pins its local services on 127.0.0.1:8081 so the local Whisper fallback is
+    guaranteed there -> the public origin.
+    """
+    url = os.getenv("SVC_ORIGIN", "").strip() or os.getenv("DHYANAPP_SERVICES_URL", "").strip()
+    if not url and socket.gethostname() == "epilepto-linux-1":
+        url = "http://127.0.0.1:8081"
+    return (url or "https://services.dhyanapp.org").rstrip("/")
+
+
+DHYANAPP_SERVICES_URL = _resolve_services_url()
 TRANSCRIPT_URL = f"{DHYANAPP_SERVICES_URL}/youtube/transcript"
 
 def _resolve_yt_dlp() -> str:

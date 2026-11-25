@@ -54,7 +54,7 @@ ALLOWED_CATEGORIES = {"article", "discourse", "story", "subhashita", "poem", "qn
 MAGAZINE_IMAGE_MODEL = "gpt-image-2"
 MAGAZINE_IMAGE_SIZE = "1024x1024"
 MAGAZINE_IMAGE_QUALITY = "medium"
-DHYAN_LOGO_PATH = "/home/admin/dhyanapp-services/images/dhyan_logo.png"
+DHYAN_LOGO_PATH = str(Path(__file__).parent / "images" / "dhyan_logo.png")
 
 # Devotional closers fitting the Sringeri Sharada Peetham / Advaita tone of Tattvaloka.
 MAGAZINE_CLOSERS = [
@@ -131,14 +131,11 @@ MONGODB_URI = os.getenv(
     "MONGODB_URI",
     "mongodb://dhyanadmin:Dhyan%40Mongo2026!@localhost:27017/dhyanapp?authSource=admin&replicaSet=rs0",
 )
-_minio_host = os.getenv("MINIO_ENDPOINT", "localhost")
-_minio_port = os.getenv("MINIO_PORT", "9000")
-MINIO_ENDPOINT = _minio_host if ":" in _minio_host else f"{_minio_host}:{_minio_port}"
-MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY", "minioadmin")
-MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY", "minioadmin")
-MINIO_BUCKET = os.getenv("MINIO_BUCKET", "dhyanapp-recordings")
-MINIO_SECURE = os.getenv("MINIO_SECURE", "false").lower() == "true"
-MINIO_PUBLIC_URL = os.getenv("MINIO_PUBLIC_URL", "https://storage.dhyanapp.org")
+# SeaweedFS S3 settings shared with dhyanapp-services (see storage_config.py)
+from storage_config import (
+    MINIO_ENDPOINT, MINIO_ACCESS_KEY, MINIO_SECRET_KEY,
+    MINIO_BUCKET, MINIO_SECURE, MINIO_PUBLIC_URL,
+)
 
 
 class MagazinePostGenerator:

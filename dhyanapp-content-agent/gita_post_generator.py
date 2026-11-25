@@ -5,9 +5,12 @@ Posts one Gita verse per day in strict sequence (Ch1V1 -> Ch18V78) from the
 `scripture_verses` collection. The post body is always English; only the
 infographic image's rendered text alternates English / Hindi day by day.
 
-State is persisted in `gita_post_state.json` beside this script:
+State is persisted in MongoDB `bot_config` / `_id: "gita_post_state"` (field
+`state`, see bot_state.py) so any replica-set primary can run it:
   - last_date, last_posted_chapter, last_posted_verse
   - next_image_language, last_post_id, completed
+The daily run takes an atomic per-day claim on that doc before posting, so a
+second run (same host or another) on the same IST date is a no-op.
 """
 
 import base64
@@ -20,7 +23,7 @@ import re
 import uuid
 import sys
 import requests
-from datetime import datetime, date
+from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from typing import Optional
@@ -38,7 +41,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 IST = ZoneInfo("Asia/Kolkata")
-STATE_FILE = Path(__file__).parent / "gita_post_state.json"
+STATE_NAME = "gita_post"  # bot_config/_id=gita_post_state
 GITA_ACCOUNT_KEY = "gita"
 GITA_SCRIPTURE_ID = "BhagwadGita"
 GITA_SCRIPTURE_TITLE_FIELD = "BhagwadGita"  # value of scripture_verses.scriptureTitle
@@ -48,9 +51,10 @@ DHYANAPP_SERVICES_URL = "https://services.dhyanapp.org"
 GITA_IMAGE_MODEL = "gpt-image-2"
 GITA_IMAGE_SIZE = "1024x1024"
 GITA_IMAGE_QUALITY = "medium"
-DHYAN_LOGO_PATH = "/home/admin/dhyanapp-services/images/dhyan_logo.png"
+DHYAN_LOGO_PATH = str(Path(__file__).parent / "images" / "dhyan_logo.png")
 
 from bot_personas_store import get_persona
+from bot_state import load_state, save_state, claim_day, release_day, today_ist
 
 from pymongo import MongoClient
 
@@ -64,14 +68,11 @@ MONGODB_URI = os.getenv(
     "mongodb://dhyanadmin:Dhyan%40Mongo2026!@localhost:27017/dhyanapp?authSource=admin&replicaSet=rs0",
 )
 
-_minio_host = os.getenv("MINIO_ENDPOINT", "localhost")
-_minio_port = os.getenv("MINIO_PORT", "9000")
-MINIO_ENDPOINT = _minio_host if ":" in _minio_host else f"{_minio_host}:{_minio_port}"
-MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY", "minioadmin")
-MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY", "minioadmin")
-MINIO_BUCKET = os.getenv("MINIO_BUCKET", "dhyanapp-recordings")
-MINIO_SECURE = os.getenv("MINIO_SECURE", "false").lower() == "true"
-MINIO_PUBLIC_URL = os.getenv("MINIO_PUBLIC_URL", "https://storage.dhyanapp.org")
+# SeaweedFS S3 settings shared with dhyanapp-services (see storage_config.py)
+from storage_config import (
+    MINIO_ENDPOINT, MINIO_ACCESS_KEY, MINIO_SECRET_KEY,
+    MINIO_BUCKET, MINIO_SECURE, MINIO_PUBLIC_URL,
+)
 
 
 GITA_IMAGE_STYLES = [
@@ -270,24 +271,13 @@ class GitaVersePostGenerator:
             "completed": False,
         }
 
-    def _load_state(self) -> dict:
-        try:
-            if STATE_FILE.exists():
-                with open(STATE_FILE, "r") as f:
-                    loaded = json.load(f)
-                merged = self._default_state()
-                merged.update(loaded)
-                return merged
-        except Exception as e:
-            logger.error(f"[ERROR] Failed to load state: {e}")
-        return self._default_state()
+    def _load_state(self, required: bool = False) -> dict:
+        # Raises if Mongo is unreachable: never run (and later save) on defaults.
+        return load_state(STATE_NAME, self._default_state(), required=required)
 
     def _save_state(self):
         try:
-            tmp = STATE_FILE.with_suffix(".json.tmp")
-            with open(tmp, "w") as f:
-                json.dump(self.state, f, indent=2)
-            os.replace(tmp, STATE_FILE)
+            save_state(STATE_NAME, self.state)
         except Exception as e:
             logger.error(f"[ERROR] Failed to save state: {e}")
 
@@ -915,7 +905,7 @@ Keep text short enough to render cleanly on a poster. No quotation marks inside 
             return None
 
         if advance_state:
-            self.state["last_date"] = date.today().isoformat()
+            self.state["last_date"] = today_ist()
             self.state["last_posted_chapter"] = chapter
             self.state["last_posted_verse"] = verse_num
             self.state["next_image_language"] = _flip_image_language(image_language)
@@ -928,12 +918,16 @@ Keep text short enough to render cleanly on a poster. No quotation marks inside 
         return doc_id
 
     def run_daily_post(self) -> Optional[str]:
-        today_iso = date.today().isoformat()
+        today_iso = today_ist()
         logger.info("=" * 60)
         logger.info("GITA DAILY VERSE POST GENERATOR")
         logger.info(f"Date: {today_iso}")
         logger.info(f"Time: {datetime.now(IST).strftime('%Y-%m-%d %H:%M:%S IST')}")
         logger.info("=" * 60)
+
+        # Fresh read: another host may have posted since this process started.
+        # required=True: refuse to start the sequence over if state was never seeded.
+        self.state = self._load_state(required=True)
 
         if self.state.get("completed"):
             logger.info("Gita sequence already completed. Use --reset-state to restart.")
@@ -943,6 +937,23 @@ Keep text short enough to render cleanly on a poster. No quotation marks inside 
             logger.info(f"Already posted today ({today_iso}). Skipping.")
             return None
 
+        if not claim_day(STATE_NAME, today_iso):
+            logger.info(f"Today ({today_iso}) already claimed by another run. Skipping.")
+            return None
+
+        post_id = None
+        try:
+            post_id = self._run_claimed_daily_post()
+        finally:
+            if not post_id:
+                # Nothing published: free the day so a later retry can post.
+                try:
+                    release_day(STATE_NAME, today_iso)
+                except Exception as e:
+                    logger.error(f"[ERROR] Failed to release day claim: {e}")
+        return post_id
+
+    def _run_claimed_daily_post(self) -> Optional[str]:
         last_posted_ch = int(self.state.get("last_posted_chapter") or 0)
         last_posted_v = int(self.state.get("last_posted_verse") or 0)
         last_checked_ch = int(self.state.get("last_checked_chapter") or last_posted_ch)

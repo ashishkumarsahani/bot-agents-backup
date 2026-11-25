@@ -22,3 +22,12 @@ chroma_db/
 
 # Lock files
 .lock
+
+# Generator state now lives in Mongo bot_config/<name>_state (see
+# dhyanapp-content-agent/bot_state.py); legacy JSON copies stay local only.
+dhyanapp-content-agent/magazine_article_state.json
+dhyanapp-content-agent/gita_post_state.json
+dhyanapp-content-agent/scripture_post_state.json
+dhyanapp-content-agent/rotation_state.json
+dhyanapp-content-agent/quote_rotation_state.json
+*.json.tmp
