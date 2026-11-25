@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Run ALL bots' community + reels scans in one process (python port of
-run_all_bots_content.sh, for dhyan-triggers beat; twice daily).
+the old run_all_bots_content.sh, for dhyan-triggers beat; twice daily).
 
 Each bot processes its OWN channels; the generators have built-in dedup, so a
 bot only publishes YouTube community posts / reels that appeared since its last
