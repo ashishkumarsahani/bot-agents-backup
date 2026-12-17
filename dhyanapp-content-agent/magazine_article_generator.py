@@ -1714,6 +1714,22 @@ Return ONLY valid JSON:
 
     # ----- image -----
 
+    @staticmethod
+    def _to_webp(img_bytes: bytes, max_width: int = 1600, quality: int = 82) -> Optional[bytes]:
+        """Re-encode any image (gpt-image returns PNG) as a real WebP, at most max_width wide.
+        Covers used to be uploaded as raw 2-2.5 MB PNG bytes named .webp, or as JPEG."""
+        try:
+            from PIL import Image
+            img = Image.open(io.BytesIO(img_bytes)).convert("RGB")
+            if img.width > max_width:
+                img = img.resize((max_width, round(img.height * max_width / img.width)), Image.LANCZOS)
+            out = io.BytesIO()
+            img.save(out, "WEBP", quality=quality, method=6)
+            return out.getvalue()
+        except Exception as e:
+            logger.warning(f"[image] webp encode failed: {e}")
+            return None
+
     def generate_image(self, prompt: str, article_id: str) -> Optional[str]:
         if not self.s3_client:
             logger.error("[ERROR] MinIO not initialized")
@@ -1747,13 +1763,15 @@ Return ONLY valid JSON:
             return None
 
         try:
-            buf = io.BytesIO(response.content)
+            webp = self._to_webp(response.content)
+            if not webp:
+                return None
 
             object_key = f"Knowledge/ArticleBot/{article_id}/poster_image.webp"
             self.s3_client.put_object(
                 Bucket=MINIO_BUCKET,
                 Key=object_key,
-                Body=buf.getvalue(),
+                Body=webp,
                 ContentType="image/webp",
             )
             base_url = MINIO_PUBLIC_URL if MINIO_PUBLIC_URL else f"http://{MINIO_ENDPOINT}"
@@ -1797,7 +1815,7 @@ Return ONLY valid JSON:
         The left ~18% white fade from directive 2026-09-13 was removed on
         2026-11-24 — covers are now full-bleed (nothing consumes the ivory
         column; the app renders its own scrim + title over the hero).
-        Returns JPEG bytes or None on failure.
+        Returns WebP bytes or None on failure.
         """
         try:
             from PIL import Image
@@ -1808,8 +1826,8 @@ Return ONLY valid JSON:
             # (verified by pixel scan) — crop 15% to clear it fully.
             img = img.crop((0, 0, w, int(h * 0.85)))
             out = _io.BytesIO()
-            img.save(out, "JPEG", quality=88)
-            return out.getvalue()
+            img.save(out, "PNG")
+            return MagazineArticleGenerator._to_webp(out.getvalue())
         except Exception as e:
             logger.warning(f"[cover] post-process failed: {e}")
             return None
@@ -1843,10 +1861,10 @@ Return ONLY valid JSON:
             if not processed:
                 return None
             article_id = f"cover_{int(time.time())}"
-            object_key = f"Knowledge/ArticleBot/{article_id}/poster_image.jpg"
+            object_key = f"Knowledge/ArticleBot/{article_id}/poster_image.webp"
             self.s3_client.put_object(
                 Bucket=MINIO_BUCKET, Key=object_key, Body=processed,
-                ContentType="image/jpeg",
+                ContentType="image/webp",
             )
             base_url = MINIO_PUBLIC_URL if MINIO_PUBLIC_URL else f"http://{MINIO_ENDPOINT}"
             logger.info(f"[cover] painting cover uploaded: {object_key}")
@@ -2059,9 +2077,10 @@ Return ONLY valid JSON:
         #   localized_teaserImage = {language: url} for every language
         logger.info("Generating classical painting cover (no baked text)...")
         category = source_article.get("category", "article")
-        # User directive 2026-09-13: classical Indian devotional painting style,
-        # scene right 2/3, LEFT third soft-white gradient for app title overlay,
-        # no baked-in text. One shared artwork serves all languages.
+        # User directive 2026-11-24: classical Indian devotional painting style,
+        # FULL-BLEED (scene fills the whole frame; the reserved LEFT ivory column
+        # was dropped — nothing consumes it), no baked-in text. One shared
+        # artwork serves all languages.
         image_url = self.generate_painting_cover(article_data.get("title", ""), category)
         localized_teaser = {}
         if image_url:
