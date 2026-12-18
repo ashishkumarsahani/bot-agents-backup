@@ -465,6 +465,38 @@ def _sentence_chunks(text: str, max_len: int = 800) -> list:
     return chunks
 
 
+
+def _sarvam_sentence_chunks(clean_text: str, lang_code: str, max_len: int = 1500) -> list:
+    """One sentence per Sarvam TTS request.
+
+    Bulbul v3 drops the tail of sentences when a request holds several of
+    them: on 2026-12-18 the Tattvaloka article "Overcoming Attachment" lost
+    "में गिना जाता है" and "(अज्ञान) का लक्षण है" mid-paragraph, and the same
+    paragraph still lost words when sent alone (~350 chars) — while each
+    sentence sent on its own came back complete. Sarvam bills per character,
+    so per-sentence requests cost the same.
+
+    _strip_markdown_for_tts turns the danda into "." for the local engine;
+    for Hindi the full stop is put back as "।" so Bulbul reads it as a
+    sentence end. A sentence longer than max_len is split on spaces.
+    """
+    sentences = [x.strip() for x in re.split(r'(?<=[.!?।॥])\s+', clean_text or '') if x.strip()]
+    out = []
+    for sent in sentences:
+        if not re.search(r'\w', sent):
+            continue  # stray punctuation left by markdown stripping
+        if lang_code.startswith('hi') and sent.endswith('.'):
+            sent = sent[:-1] + '।'
+        while len(sent) > max_len:
+            idx = sent.rfind(' ', 0, max_len)
+            if idx == -1:
+                idx = max_len
+            out.append(sent[:idx].strip())
+            sent = sent[idx:].strip()
+        if sent:
+            out.append(sent)
+    return out
+
 def _concat_wavs_to_mp3(wav_buffers: list) -> Optional[bytes]:
     """Concatenate WAV byte-buffers into one MP3 via ffmpeg (concat demuxer)."""
     if not wav_buffers:
@@ -1495,18 +1527,7 @@ Return ONLY valid JSON:
 
     def _sarvam_tts_attempt_lang(self, clean_text: str, sarvam_key: str, lang_code: str) -> Optional[bytes]:
         """Sarvam TTS for any language code (en-IN, hi-IN, etc.)."""
-        chunks = []
-        remaining = clean_text
-        while len(remaining) > 1500:
-            idx = remaining.rfind('.', 0, 1500)
-            if idx == -1:
-                idx = remaining.rfind(' ', 0, 1500)
-            if idx == -1:
-                idx = 1500
-            chunks.append(remaining[:idx + 1].strip())
-            remaining = remaining[idx + 1:].strip()
-        if remaining:
-            chunks.append(remaining)
+        chunks = _sarvam_sentence_chunks(clean_text, lang_code)
 
         wav_buffers = []
         for chunk in chunks:
@@ -1559,18 +1580,7 @@ Return ONLY valid JSON:
 
     def _sarvam_tts_attempt(self, clean_text: str, sarvam_key: str) -> Optional[bytes]:
         """Single attempt at Sarvam TTS. Returns MP3 bytes or None on failure."""
-        chunks = []
-        remaining = clean_text
-        while len(remaining) > 1500:
-            idx = remaining.rfind('.', 0, 1500)
-            if idx == -1:
-                idx = remaining.rfind(' ', 0, 1500)
-            if idx == -1:
-                idx = 1500
-            chunks.append(remaining[:idx + 1].strip())
-            remaining = remaining[idx + 1:].strip()
-        if remaining:
-            chunks.append(remaining)
+        chunks = _sarvam_sentence_chunks(clean_text, "hi-IN")
 
         wav_buffers = []
         for chunk in chunks:
