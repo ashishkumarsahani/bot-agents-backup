@@ -1937,6 +1937,22 @@ Return ONLY valid JSON:
         attribution_line = f"**{magazine_name} — {month}**" if month else f"**{magazine_name}**"
         full_text = f"{attribution_line}\n\n{full_text}"
 
+        # Source link for the app's credit tap (originalAuthorURL). The issue
+        # record holds the publisher's reader page (flipbookUrl) and the PDF;
+        # without this the app says "Source link not available".
+        issue_id = source_article.get("issueId")
+        source_url = ""
+        if issue_id:
+            try:
+                issue = self.db["source_magazine_issues"].find_one(
+                    {"_id": issue_id}, {"flipbookUrl": 1, "sourcePdfUrl": 1}
+                ) or {}
+                source_url = (issue.get("flipbookUrl") or issue.get("sourcePdfUrl") or "").strip()
+            except Exception as e:
+                logger.warning(f"[source-url] issue lookup failed for {issue_id}: {e}")
+        if not source_url:
+            logger.warning(f"[source-url] no source link for issue {issue_id!r}")
+
         # Build alternateAudio, alternateText, alternateTitle
         alternate_audio = {}
         alternate_text = {}
@@ -1992,7 +2008,9 @@ Return ONLY valid JSON:
             "backgroundImageURL": image_url or "",
             "localized_teaserImage": _teaser_map_to_iso(localized_teaser),
             "originalAuthorName": self.author_name,
-            "originalAuthorURL": "",
+            "originalAuthorURL": source_url,
+            "sourceMagazineArticleId": str(source_article.get("_id") or ""),
+            "sourceMagazineIssueId": str(issue_id or ""),
             "AuthorProfileImageURL": self.author_profile_image_url,
             "AuthorShortBio": magazine_config["bio"],
             "soundArtistName": self.author_name,
